@@ -44,8 +44,14 @@ namespace UnityTerminal
         [Serializable] internal sealed class ViewState
         {
             public int ScrollBack, SelectionStart, SelectionEnd;
-            // The selected screen as it looked when selected. JsonUtility cannot store jagged
-            // arrays, so rows are flattened into SnapshotCells with SnapshotRowLengths.
+            // The selection snapshot. JsonUtility cannot store jagged arrays, so rows are flattened into
+            // SnapshotCells with SnapshotRowLengths. With SnapshotDocument, the rows are the part of the
+            // document snapshot that spans the selection and the visible rows; SelectionStart/End are cells
+            // in those rows and SnapshotBottomGap is how many document lines were below the last saved row.
+            // ScrollBack always counts up from the bottom of the whole (live) document. Without it (state
+            // saved before scrolling selections existed) the rows are exactly the visible screen.
+            public bool SnapshotDocument;
+            public int SnapshotBottomGap;
             public int SnapshotColumns;
             public int[] SnapshotRowLengths;
             public ScreenCell[] SnapshotCells;
@@ -54,17 +60,23 @@ namespace UnityTerminal
         internal ViewState CaptureState()
         {
             var state = new ViewState { ScrollBack = scrollBack, SelectionStart = selectionStart, SelectionEnd = selectionEnd };
-            if (HasSelection == true && selectionLines != null)
+            if (HasSelection == true && SnapshotActive == true)
             {
-                int total = 0;
-                foreach (ScreenCell[] line in selectionLines) total += line.Length;
-                state.SnapshotColumns = screen.Columns;
-                state.SnapshotRowLengths = new int[selectionLines.Length];
+                int columns = screen.Columns, top = DocumentTop;
+                int first = Math.Min(Math.Min(selectionStart, selectionEnd) / columns, top);
+                int last = Math.Min(selectionLines.Length - 1, Math.Max(Math.Max(selectionStart, selectionEnd) / columns, top + screen.Rows - 1));
+                int count = last - first + 1, total = 0;
+                for (int y = first; y <= last; y++) total += selectionLines[y].Length;
+                state.SnapshotDocument = true;
+                state.SnapshotColumns = columns;
+                state.SelectionStart = selectionStart - first * columns; state.SelectionEnd = selectionEnd - first * columns;
+                state.SnapshotBottomGap = selectionGap + (selectionLines.Length - 1 - last);
+                state.SnapshotRowLengths = new int[count];
                 state.SnapshotCells = new ScreenCell[total];
                 int offset = 0;
-                for (int y = 0; y < selectionLines.Length; y++)
+                for (int y = 0; y < count; y++)
                 {
-                    ScreenCell[] line = selectionLines[y];
+                    ScreenCell[] line = selectionLines[first + y];
                     state.SnapshotRowLengths[y] = line.Length;
                     Array.Copy(line, 0, state.SnapshotCells, offset, line.Length);
                     offset += line.Length;
@@ -75,15 +87,21 @@ namespace UnityTerminal
 
         internal void RestoreState(ViewState state)
         {
-            scrollBack = Mathf.Clamp(state.ScrollBack, 0, screen.HistoryCount);
-            int last = screen.Columns * screen.Rows - 1;
-            selectionStart = Mathf.Clamp(state.SelectionStart, -1, last); selectionEnd = Mathf.Clamp(state.SelectionEnd, -1, last);
             selecting = false;
             selectionLines = null;
-            if (HasSelection == false) return;
+            selectionStart = selectionEnd = -1;
+            scrollBack = Mathf.Clamp(state.ScrollBack, 0, screen.HistoryCount);
+            if (state.SelectionStart < 0 || state.SelectionStart == state.SelectionEnd) return;
             // Rebuilding the snapshot from the current screen would select text that arrived after
             // the user's selection; without the saved snapshot, drop the selection instead.
-            if (RestoreSnapshot(state) == false) selectionStart = selectionEnd = -1;
+            if (RestoreSnapshot(state) == false) return;
+            int last = screen.Columns * selectionLines.Length - 1;
+            selectionStart = Mathf.Clamp(state.SelectionStart, -1, last); selectionEnd = Mathf.Clamp(state.SelectionEnd, -1, last);
+            // Old format: the rows were the visible screen at that scrollBack, so the lines below them are
+            // exactly scrollBack lines of the live document.
+            selectionGap = Math.Max(0, state.SnapshotDocument ? state.SnapshotBottomGap : state.ScrollBack);
+            scrollBack = Mathf.Clamp(state.ScrollBack, MinSnapshotScroll, MaxSnapshotScroll);
+            if (HasSelection == false) selectionLines = null;
         }
 
         private bool RestoreSnapshot(ViewState state)
@@ -91,7 +109,8 @@ namespace UnityTerminal
             int[] lengths = state.SnapshotRowLengths;
             ScreenCell[] cells = state.SnapshotCells;
             if (lengths == null || cells == null) return false;
-            if (state.SnapshotColumns != screen.Columns || lengths.Length != screen.Rows) return false;
+            if (state.SnapshotColumns != screen.Columns) return false;
+            if (state.SnapshotDocument ? lengths.Length < screen.Rows : lengths.Length != screen.Rows) return false;
             var lines = new ScreenCell[lengths.Length][];
             int offset = 0;
             for (int y = 0; y < lengths.Length; y++)
@@ -107,7 +126,7 @@ namespace UnityTerminal
                 offset += line.Length;
             }
             if (offset != cells.Length) return false;
-            selectionLines = lines;
+            selectionLines = lines; selectionColumns = screen.Columns;
             return true;
         }
 
@@ -225,7 +244,8 @@ namespace UnityTerminal
         private void Paint(bool windowFocused)
         {
             EditorGUI.DrawRect(bounds, Rgb(0x1e1e1e));
-            scrollBack = Mathf.Clamp(scrollBack, 0, screen.HistoryCount);
+            UpdateAutoScroll();
+            scrollBack = SnapshotActive ? Mathf.Clamp(scrollBack, MinSnapshotScroll, MaxSnapshotScroll) : Mathf.Clamp(scrollBack, 0, screen.HistoryCount);
             // BeginClip adds no control ID, so repaint-only drawing cannot shift the input ID.
             GUI.BeginClip(bounds);
             for (int y = 0; y < screen.Rows; y++)
@@ -275,7 +295,7 @@ namespace UnityTerminal
             }
             textStyle.fontStyle = FontStyle.Normal;
             textStyle.normal.textColor = new Color(0.65f, 0.65f, 0.65f);
-            string footer = scrollBack > 0 ? "Scrollback " + scrollBack + "/" + screen.HistoryCount + "   Type to return to latest output" :
+            string footer = scrollBack > 0 ? "Scrollback " + scrollBack + "/" + (SnapshotActive ? MaxSnapshotScroll : screen.HistoryCount) + "   Type to return to latest output" :
                 HasSelection ? "Ctrl+C / Ctrl+Shift+C copy   Right-click for Copy" : "Ctrl+C interrupt   Ctrl+V paste   Ctrl+Shift+C copy";
             GUI.Label(new Rect(4, bounds.height - 19, bounds.width - 8, 19), status ?? footer, textStyle);
             GUI.EndClip();
@@ -397,28 +417,41 @@ namespace UnityTerminal
                     clickModifiers = mouse.modifiers;
                     clickDragged = false;
                     clickCount = mouse.clickCount;
-                    SnapshotSelection();
-                    selectionStart = selectionEnd = CellAt(mouse.mousePosition);
                     selecting = true;
+                    SnapshotSelection();
+                    dragPosition = mouse.mousePosition; autoScrollTime = 0;
+                    selectionStart = selectionEnd = ToDocument(CellAt(mouse.mousePosition));
                     GUIUtility.hotControl = control;
                 }
                 e.Use(); return true;
             }
             if (selecting && mouse.type == EventType.MouseDrag)
             {
-                int cell = CellAt(mouse.mousePosition);
+                dragPosition = mouse.mousePosition;
+                int cell = ToDocument(CellAt(mouse.mousePosition));
                 if (cell != selectionStart) clickDragged = true; // even if it later returns to the start cell
-                selectionEnd = cell; e.Use(); return true;
+                selectionEnd = cell;
+                UpdateAutoScroll();
+                e.Use(); return true;
             }
             if (selecting && mouse.type == EventType.MouseUp)
             {
-                selecting = false; GUIUtility.hotControl = 0;
-                if (!HasSelection) { selectionLines = null; MoveCursorToClick(selectionEnd); }
+                // Convert while the snapshot still defines the document origin: once selecting ends, a plain
+                // click (no selection) has no snapshot and DocumentTop would be 0.
+                int viewCell = ToView(selectionEnd);
+                selecting = false; GUIUtility.hotControl = 0; AutoScrolling = false;
+                if (!HasSelection) { selectionLines = null; MoveCursorToClick(viewCell); }
+                e.Use(); return true;
+            }
+            if (e.type == EventType.ScrollWheel && selecting && SnapshotActive)
+            {
+                // Wheel while the button is held: scroll the snapshot and keep extending the selection.
+                ScrollWheel(e.delta.y, true);
                 e.Use(); return true;
             }
             if (e.type == EventType.ScrollWheel && bounds.Contains(e.mousePosition))
             {
-                ScrollWheel(e.delta.y);
+                ScrollWheel(e.delta.y, false);
                 e.Use(); return true;
             }
             if (control == 0 || GUIUtility.keyboardControl != control) return false;
@@ -541,9 +574,19 @@ namespace UnityTerminal
             if (Send != null) Send(text);
         }
 
-        private void ScrollWheel(float delta)
+        private void ScrollWheel(float delta, bool extendSelection)
         {
             if (delta == 0 || float.IsNaN(delta) || float.IsInfinity(delta)) return;
+            if (extendSelection)
+            {
+                if (scrollingApplication || (scrollRemainder != 0 && Mathf.Sign(delta) != Mathf.Sign(scrollRemainder))) scrollRemainder = 0;
+                scrollingApplication = false;
+                scrollRemainder += delta * 3;
+                int lines = (int)scrollRemainder;
+                scrollRemainder -= lines;
+                if (lines != 0) ScrollSelection(-lines);
+                return;
+            }
             bool application = screen.Alternate;
             // Alternate-screen apps own their history. Page keys let the existing app
             // scroll it without requiring a new host or changing its terminal protocol.
@@ -609,32 +652,89 @@ namespace UnityTerminal
             return y * screen.Columns + x;
         }
         private bool HasSelection { get { return selectionStart >= 0 && selectionStart != selectionEnd; } }
+
+        // While selecting, the view shows a snapshot of the whole document (scrollback history and the
+        // screen) taken at the mouse press, so the text stays stable while the app redraws and the user can
+        // scroll (wheel, or dragging past the top/bottom edge) to select beyond the visible rows. Selection
+        // cells are document cells: line * Columns + column. scrollBack always counts lines up from the bottom
+        // of the whole live document, so it stays right once the selection ends. A snapshot restored after a
+        // script reload may hold only part of the document: selectionGap lines of it were below its last row.
         private void SnapshotSelection()
         {
-            // Keep the visible text stable while the app redraws or moves its cursor.
-            // Copy must return the text the user selected, including in scrollback.
-            selectionLines = new ScreenCell[screen.Rows][];
-            for (int y = 0; y < screen.Rows; y++)
-                selectionLines[y] = (ScreenCell[])screen.GetLine(y, scrollBack).Clone();
+            int history = screen.HistoryCount;
+            selectionLines = new ScreenCell[history + screen.Rows][];
+            for (int y = 0; y < selectionLines.Length; y++)
+                selectionLines[y] = (ScreenCell[])screen.GetLine(y, history).Clone();
+            selectionColumns = screen.Columns;
+            selectionGap = 0;
         }
+        private int selectionColumns, selectionGap;
+        private bool SnapshotActive
+        {
+            get { return (selecting || HasSelection) && selectionLines != null && selectionLines.Length >= screen.Rows && selectionColumns == screen.Columns; }
+        }
+        // The scrollBack range the snapshot can show: its bottom rows at the minimum, its first rows at the maximum.
+        private int MinSnapshotScroll { get { return selectionGap; } }
+        private int MaxSnapshotScroll { get { return selectionGap + selectionLines.Length - screen.Rows; } }
+        private int DocumentTop { get { return SnapshotActive ? MaxSnapshotScroll - Mathf.Clamp(scrollBack, MinSnapshotScroll, MaxSnapshotScroll) : 0; } }
+        private int ToDocument(int viewCell) { return viewCell < 0 ? viewCell : viewCell + DocumentTop * screen.Columns; }
+        private int ToView(int documentCell) { return documentCell < 0 ? documentCell : documentCell - DocumentTop * screen.Columns; }
         private ScreenCell[] SelectionLine(int y)
         {
-            return (selecting || HasSelection) && selectionLines != null && y < selectionLines.Length
-                ? selectionLines[y] : screen.GetLine(y, scrollBack);
+            return SnapshotActive ? selectionLines[Mathf.Clamp(DocumentTop + y, 0, selectionLines.Length - 1)] : screen.GetLine(y, scrollBack);
         }
         private bool Selected(int x, int y)
         {
-            int cell = y * screen.Columns + x;
+            int cell = (DocumentTop + y) * screen.Columns + x;
             return selectionStart >= 0 && selectionStart != selectionEnd && cell >= Math.Min(selectionStart, selectionEnd) && cell <= Math.Max(selectionStart, selectionEnd);
         }
+
+        // Auto-scroll while the mouse is held past the top or bottom edge. MouseDrag events stop when the
+        // mouse stops moving, so the repaint timer drives it; AutoScrolling asks the window to keep repainting.
+        private Vector2 dragPosition;
+        private double autoScrollTime;
+        private float autoScrollRemainder;
+        public bool AutoScrolling { get; private set; }
+
+        private void UpdateAutoScroll()
+        {
+            AutoScrolling = false;
+            if (!selecting || !SnapshotActive || MaxSnapshotScroll == MinSnapshotScroll) { autoScrollTime = 0; return; }
+            float top = bounds.y + 2, bottom = bounds.y + 2 + screen.Rows * cellHeight;
+            float overshoot = dragPosition.y < top ? dragPosition.y - top : dragPosition.y > bottom ? dragPosition.y - bottom : 0;
+            if (overshoot == 0) { autoScrollTime = 0; autoScrollRemainder = 0; return; }
+            int direction = overshoot < 0 ? 1 : -1; // up the document = more scrollBack
+            if ((direction > 0 && scrollBack >= MaxSnapshotScroll) || (direction < 0 && scrollBack <= MinSnapshotScroll)) { autoScrollTime = 0; return; }
+            AutoScrolling = true;
+            double now = EditorApplication.timeSinceStartup;
+            if (autoScrollTime == 0) { autoScrollTime = now; autoScrollRemainder = 1; } // one line at once
+            // Faster the further past the edge: about 8 lines/s near it, up to 80 lines/s.
+            float linesPerSecond = 8 * Mathf.Clamp(1 + Mathf.Abs(overshoot) / Mathf.Max(1, cellHeight), 1, 10);
+            autoScrollRemainder += (float)(now - autoScrollTime) * linesPerSecond;
+            autoScrollTime = now;
+            int steps = (int)autoScrollRemainder;
+            if (steps == 0) return;
+            autoScrollRemainder -= steps;
+            ScrollSelection(direction * steps);
+        }
+
+        private void ScrollSelection(int lines)
+        {
+            scrollBack = Mathf.Clamp(scrollBack + lines, MinSnapshotScroll, MaxSnapshotScroll);
+            int cell = ToDocument(CellAt(dragPosition));
+            if (cell != selectionStart) clickDragged = true;
+            selectionEnd = cell;
+        }
+
         private void Copy()
         {
             if (selectionStart < 0 || selectionStart == selectionEnd) { GUIUtility.systemCopyBuffer = screen.GetText(); return; }
+            if (!SnapshotActive) { GUIUtility.systemCopyBuffer = screen.GetText(); return; }
             int first = Math.Min(selectionStart, selectionEnd), last = Math.Max(selectionStart, selectionEnd);
             var result = new StringBuilder();
-            for (int y = first / screen.Columns; y <= last / screen.Columns; y++)
+            for (int y = first / screen.Columns; y <= last / screen.Columns && y < selectionLines.Length; y++)
             {
-                ScreenCell[] line = SelectionLine(y);
+                ScreenCell[] line = selectionLines[y];
                 var row = new StringBuilder();
                 for (int x = y == first / screen.Columns ? first % screen.Columns : 0; x <= (y == last / screen.Columns ? last % screen.Columns : screen.Columns - 1); x++)
                     if (x < line.Length && line[x].Width != 0) row.Append(line[x].Text ?? " ");

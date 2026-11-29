@@ -598,6 +598,8 @@ namespace UnityTerminal
             EditorGUILayout.EndVertical();
 
             if (drewInteractive && interactiveView != null && interactiveView.HandleInput()) Repaint();
+            // Selecting past the top or bottom edge scrolls on a timer; keep repainting while it does.
+            if (drewInteractive && interactiveView != null && interactiveView.AutoScrolling) Repaint();
 
             // 5. Refocus input if requested (done at the end of the frame after controls are registered)
             if (focusInputPending && interactiveSession == null)

@@ -102,7 +102,7 @@ namespace UnityTerminal.Tests
             Require(Offset(view) == 0 && sent.Length == 0, "An empty shell received application page keys");
             report.AppendLine("PASS: exiting the app restores shell scrollback without leaking page keys");
         }
-        private static void Wheel(object view, float delta) { Call(view, "ScrollWheel", delta); }
+        private static void Wheel(object view, float delta) { Call(view, "ScrollWheel", delta, false); }
         private static void HistoryKey(object view, KeyCode code)
         {
             Require((bool)Call(view, "ScrollHistoryKey", new Event { type = EventType.KeyDown, keyCode = code, shift = true }), "History key was not handled");
