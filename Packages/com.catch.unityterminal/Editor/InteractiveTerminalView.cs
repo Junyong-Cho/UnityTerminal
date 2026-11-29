@@ -44,6 +44,7 @@ namespace UnityTerminal
         [Serializable] internal sealed class ViewState
         {
             public int ScrollBack, SelectionStart, SelectionEnd;
+            public bool SelectionWord; // picked by double click: a selection even when one cell wide
             // The selection snapshot. JsonUtility cannot store jagged arrays, so rows are flattened into
             // SnapshotCells with SnapshotRowLengths. With SnapshotDocument, the rows are the part of the
             // document snapshot that spans the selection and the visible rows; SelectionStart/End are cells
@@ -59,7 +60,7 @@ namespace UnityTerminal
 
         internal ViewState CaptureState()
         {
-            var state = new ViewState { ScrollBack = scrollBack, SelectionStart = selectionStart, SelectionEnd = selectionEnd };
+            var state = new ViewState { ScrollBack = scrollBack, SelectionStart = selectionStart, SelectionEnd = selectionEnd, SelectionWord = WordSelection && HasSelection };
             if (HasSelection == true && SnapshotActive == true)
             {
                 int columns = screen.Columns, top = DocumentTop;
@@ -90,13 +91,15 @@ namespace UnityTerminal
             selecting = false;
             selectionLines = null;
             selectionStart = selectionEnd = -1;
+            wordAnchorStart = wordAnchorEnd = -1;
             scrollBack = Mathf.Clamp(state.ScrollBack, 0, screen.HistoryCount);
-            if (state.SelectionStart < 0 || state.SelectionStart == state.SelectionEnd) return;
+            if (state.SelectionStart < 0 || (state.SelectionStart == state.SelectionEnd && !state.SelectionWord)) return;
             // Rebuilding the snapshot from the current screen would select text that arrived after
             // the user's selection; without the saved snapshot, drop the selection instead.
             if (RestoreSnapshot(state) == false) return;
             int last = screen.Columns * selectionLines.Length - 1;
             selectionStart = Mathf.Clamp(state.SelectionStart, -1, last); selectionEnd = Mathf.Clamp(state.SelectionEnd, -1, last);
+            if (state.SelectionWord && selectionStart >= 0) { wordAnchorStart = Math.Min(selectionStart, selectionEnd); wordAnchorEnd = Math.Max(selectionStart, selectionEnd); }
             // Old format: the rows were the visible screen at that scrollBack, so the lines below them are
             // exactly scrollBack lines of the live document.
             selectionGap = Math.Max(0, state.SnapshotDocument ? state.SnapshotBottomGap : state.ScrollBack);
@@ -154,7 +157,7 @@ namespace UnityTerminal
         {
             bounds = rect;
             lastWindowFocused = windowFocused;
-            if (Event.current.type == EventType.Repaint && scrollBack == 0) TrackCursorReach();
+            if (Event.current.type == EventType.Repaint && scrollBack == 0) { TrackCursorReach(); TrackInputRows(); FinishPendingClick(); }
             // Sample before this event's TextField and focus recovery run: both can change focus, which
             // would hide a lost-focus state from the diagnostics and the input trace.
             preKeyboardControl = GUIUtility.keyboardControl;
@@ -421,6 +424,16 @@ namespace UnityTerminal
                     SnapshotSelection();
                     dragPosition = mouse.mousePosition; autoScrollTime = 0;
                     selectionStart = selectionEnd = ToDocument(CellAt(mouse.mousePosition));
+                    wordAnchorStart = wordAnchorEnd = -1;
+                    if (mouse.clickCount == 2)
+                    {
+                        // Double click: select the word under the mouse (the first click already moved the cursor).
+                        // The word stays selected while dragging; the selection then grows by whole words.
+                        int start, end;
+                        DocumentWord(selectionStart, out start, out end);
+                        wordAnchorStart = selectionStart = start; wordAnchorEnd = selectionEnd = end;
+                        clickDragged = true; // a word selection is never a cursor click
+                    }
                     GUIUtility.hotControl = control;
                 }
                 e.Use(); return true;
@@ -428,9 +441,7 @@ namespace UnityTerminal
             if (selecting && mouse.type == EventType.MouseDrag)
             {
                 dragPosition = mouse.mousePosition;
-                int cell = ToDocument(CellAt(mouse.mousePosition));
-                if (cell != selectionStart) clickDragged = true; // even if it later returns to the start cell
-                selectionEnd = cell;
+                ExtendSelection(ToDocument(CellAt(mouse.mousePosition)));
                 UpdateAutoScroll();
                 e.Use(); return true;
             }
@@ -549,6 +560,7 @@ namespace UnityTerminal
         private void TrackSentInput(string text)
         {
             if (text.Length == 0) return;
+            pendingClickRow = -1; // any input after a click on another row replaces its pending Left/Right
             lastInputUtc = DateTime.UtcNow;
             trailing.OnSent(text);
         }
@@ -558,8 +570,72 @@ namespace UnityTerminal
             if (cell < 0 || clickDragged || clickCount > 1 || (clickModifiers & (EventModifiers.Shift | EventModifiers.Control | EventModifiers.Alt | EventModifiers.Command)) != 0) return;
             if (scrollBack != 0 || screen.CursorVisible == false || composing || Input.compositionString.Length > 0) return;
             int row = cell / screen.Columns, column = cell % screen.Columns;
-            if (row != screen.CursorY) return;
+            int top, bottom, startColumn;
+            bool block = TerminalInput.InputBlock(r => screen.GetLine(r), screen.Rows, screen.CursorY, out top, out bottom, out startColumn);
+            // A Codex-style input may continue below a blank row: extend to the lowest row the cursor rested on
+            // (InputBlock ignores this for a bordered input and never goes past a rule).
+            if (block && top == inputRowsTop && inputRowsBottomSeen > bottom)
+                block = TerminalInput.InputBlock(r => screen.GetLine(r), screen.Rows, screen.CursorY, inputRowsBottomSeen, out top, out bottom, out startColumn);
+            if (row != screen.CursorY)
+            {
+                // Another row of a multi-line input: Up/Down to it (these apps move by visual row and keep the
+                // column), then finish on that row with Left/Right once the app shows the cursor there.
+                if (!block || row < top || row > bottom) return;
+                var vertical = new StringBuilder();
+                string key = TerminalInput.Encode(row < screen.CursorY ? TerminalKey.Up : TerminalKey.Down, '\0', false, false, false, screen.ApplicationCursor);
+                for (int i = Math.Abs(row - screen.CursorY); i > 0; i--) vertical.Append(key);
+                pendingClickRow = -1;
+                SendText(vertical.ToString());
+                pendingClickRow = row; pendingClickColumn = Math.Max(column, startColumn);
+                pendingClickUntil = DateTime.UtcNow + PendingClickTimeout;
+                return;
+            }
+            // Left of the input start (prompt or continuation indent): Left there would leave the row.
+            if (block) column = Math.Max(column, startColumn);
             string keys = TerminalInput.CursorMoveKeys(screen.GetLine(row), screen.CursorX, column, screen.ApplicationCursor, row == trailing.Row ? TerminalInput.TextEnd(screen.GetLine(row), screen.CursorX) + trailing.Count : -1);
+            if (keys.Length > 0) SendText(keys);
+        }
+
+        // Lowest input row the cursor has rested on, for the input whose prompt row is inputRowsTop. The
+        // screen alone cannot tell a blank row inside a Codex input from the blank row under it (its status
+        // line is indented like input), but every row the user typed was visited by the cursor. Codex keeps
+        // its input above a fixed status area and grows it upward, so as long as the prompt row stays put the
+        // input's last row does too; a different prompt row (more or fewer rows, new output) starts over.
+        // Only a cursor row held for StableCursor counts, so a cursor passing through while the app redraws
+        // does not.
+        private int inputRowsTop = -1, inputRowsBottomSeen = -1, stableCursorRow = -1;
+        private DateTime stableCursorSince;
+        private static readonly TimeSpan StableCursor = TimeSpan.FromMilliseconds(100);
+
+        private void TrackInputRows()
+        {
+            int row = screen.CursorY;
+            DateTime now = DateTime.UtcNow;
+            if (row != stableCursorRow) { stableCursorRow = row; stableCursorSince = now; return; }
+            if (now - stableCursorSince < StableCursor) return;
+            int top, bottom, startColumn;
+            if (!TerminalInput.InputBlock(r => screen.GetLine(r), screen.Rows, row, out top, out bottom, out startColumn)) { inputRowsTop = -1; return; }
+            if (top != inputRowsTop) { inputRowsTop = top; inputRowsBottomSeen = row; }
+            else if (row > inputRowsBottomSeen) inputRowsBottomSeen = row;
+        }
+
+        // Second half of a click on another input row: the Up/Down keys were sent; when the cursor shows up
+        // on the target row and input has been quiet briefly (the app has finished redrawing), send the
+        // Left/Right keys for the column. Any other input, or no arrival within the timeout, cancels it.
+        private int pendingClickRow = -1, pendingClickColumn;
+        private DateTime pendingClickUntil;
+        private static readonly TimeSpan PendingClickTimeout = TimeSpan.FromSeconds(1.5), PendingClickQuiet = TimeSpan.FromMilliseconds(120);
+        public bool NeedsRepaint { get { return AutoScrolling || pendingClickRow >= 0; } }
+
+        private void FinishPendingClick()
+        {
+            if (pendingClickRow < 0) return;
+            DateTime now = DateTime.UtcNow;
+            if (now > pendingClickUntil || scrollBack != 0 || HasSelection) { pendingClickRow = -1; return; }
+            if (screen.CursorY != pendingClickRow || now - lastInputUtc < PendingClickQuiet) return;
+            int row = pendingClickRow, column = pendingClickColumn;
+            pendingClickRow = -1;
+            string keys = TerminalInput.CursorMoveKeys(screen.GetLine(row), screen.CursorX, column, screen.ApplicationCursor);
             if (keys.Length > 0) SendText(keys);
         }
 
@@ -651,7 +727,8 @@ namespace UnityTerminal
             int y = Mathf.Clamp(Mathf.FloorToInt((mouse.y - bounds.y - 2) / cellHeight), 0, screen.Rows - 1);
             return y * screen.Columns + x;
         }
-        private bool HasSelection { get { return selectionStart >= 0 && selectionStart != selectionEnd; } }
+        // A word picked by double click is a selection even when it is one cell wide (start == end).
+        private bool HasSelection { get { return selectionStart >= 0 && (selectionStart != selectionEnd || WordSelection); } }
 
         // While selecting, the view shows a snapshot of the whole document (scrollback history and the
         // screen) taken at the mouse press, so the text stays stable while the app redraws and the user can
@@ -686,7 +763,7 @@ namespace UnityTerminal
         private bool Selected(int x, int y)
         {
             int cell = (DocumentTop + y) * screen.Columns + x;
-            return selectionStart >= 0 && selectionStart != selectionEnd && cell >= Math.Min(selectionStart, selectionEnd) && cell <= Math.Max(selectionStart, selectionEnd);
+            return HasSelection && cell >= Math.Min(selectionStart, selectionEnd) && cell <= Math.Max(selectionStart, selectionEnd);
         }
 
         // Auto-scroll while the mouse is held past the top or bottom edge. MouseDrag events stop when the
@@ -721,14 +798,41 @@ namespace UnityTerminal
         private void ScrollSelection(int lines)
         {
             scrollBack = Mathf.Clamp(scrollBack + lines, MinSnapshotScroll, MaxSnapshotScroll);
-            int cell = ToDocument(CellAt(dragPosition));
-            if (cell != selectionStart) clickDragged = true;
-            selectionEnd = cell;
+            ExtendSelection(ToDocument(CellAt(dragPosition)));
+        }
+
+        // Moves the selection end to a document cell while the button is held. After a double click the
+        // first word stays selected whichever way the mouse goes (the far side of it is the anchor), and the
+        // new end grows to a whole word.
+        private int wordAnchorStart = -1, wordAnchorEnd = -1;
+        private bool WordSelection { get { return wordAnchorStart >= 0; } }
+
+        private void ExtendSelection(int cell)
+        {
+            if (cell < 0) return;
+            if (!WordSelection)
+            {
+                if (cell != selectionStart) clickDragged = true; // even if it later returns to the start cell
+                selectionEnd = cell;
+                return;
+            }
+            int start, end;
+            DocumentWord(cell, out start, out end);
+            if (start < wordAnchorStart) { selectionStart = wordAnchorEnd; selectionEnd = start; }
+            else if (end > wordAnchorEnd) { selectionStart = wordAnchorStart; selectionEnd = end; }
+            else { selectionStart = wordAnchorStart; selectionEnd = wordAnchorEnd; }
+        }
+
+        private void DocumentWord(int cell, out int start, out int end)
+        {
+            int line = cell / screen.Columns;
+            TerminalInput.WordBounds(selectionLines[Mathf.Clamp(line, 0, selectionLines.Length - 1)], cell % screen.Columns, out start, out end);
+            start += line * screen.Columns; end += line * screen.Columns;
         }
 
         private void Copy()
         {
-            if (selectionStart < 0 || selectionStart == selectionEnd) { GUIUtility.systemCopyBuffer = screen.GetText(); return; }
+            if (!HasSelection) { GUIUtility.systemCopyBuffer = screen.GetText(); return; }
             if (!SnapshotActive) { GUIUtility.systemCopyBuffer = screen.GetText(); return; }
             int first = Math.Min(selectionStart, selectionEnd), last = Math.Max(selectionStart, selectionEnd);
             var result = new StringBuilder();
@@ -745,9 +849,9 @@ namespace UnityTerminal
         }
         private void Paste()
         {
-            scrollBack = 0;
-            selectionStart = selectionEnd = -1;
-            if (Send != null) Send(TerminalInput.Paste(GUIUtility.systemCopyBuffer, screen.BracketedPaste));
+            // Through SendText like typed input: it returns to live output, clears the selection, cancels a
+            // pending click move and is tracked (trailing spaces, input trace).
+            SendText(TerminalInput.Paste(GUIUtility.systemCopyBuffer, screen.BracketedPaste));
         }
         public void ShowError(string error) { status = error; }
         private static int Halfway(int a, int b)

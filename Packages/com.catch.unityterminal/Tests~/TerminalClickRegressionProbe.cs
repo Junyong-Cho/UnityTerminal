@@ -23,6 +23,7 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
 
     private static readonly string ResultPath = Path.Combine(Path.GetDirectoryName(Application.dataPath), "Temp/TerminalClickProbe.result.txt");
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const string Rule = "────────────────────";
     private object view, screen;
     private Type viewType;
     private readonly StringBuilder sent = new StringBuilder();
@@ -94,6 +95,15 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
     {
         SendEvent(new Event { type = EventType.KeyDown, keyCode = key });
         SendEvent(new Event { type = EventType.KeyUp, keyCode = key });
+    }
+
+    private void CheckCopy(string name, string expected)
+    {
+        string clipboard = GUIUtility.systemCopyBuffer;
+        viewType.GetMethod("Copy", Private).Invoke(view, null);
+        string copied = GUIUtility.systemCopyBuffer; GUIUtility.systemCopyBuffer = clipboard;
+        if (copied != expected) failures++;
+        log.AppendLine((copied == expected ? "PASS: " : "FAIL: ") + name + " copied=[" + copied.Replace("\n", "|") + "] expected=[" + expected + "]");
     }
 
     private void Check(string name, string expected)
@@ -171,6 +181,78 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
                 case 34: SendText(" "); Key(KeyCode.Backspace); sent.Length = 0; Feed(" "); Repaint(); delay = 0.3; return;
                 case 35: Feed("\b \b"); Repaint(); return;
                 case 36: Click(Cell(9, 1)); Check("space and Backspace echoed separately leave no space", ""); return;
+                // Multi-line input drawn like Claude Code: rules around it, continuation rows indented by 2.
+                case 37:
+                    Feed("\x1b[2J\x1b[H" + Rule + "\r\n❯ alpha beta\r\n  gamma delta\r\n" + Rule + "\x1b[3;14H"); // cursor: row 2, col 13
+                    Repaint(); return;
+                case 38: Click(Cell(8, 1)); Check("click on the row above sends Up first", "\x1b[A"); return;
+                case 39: Feed("\x1b[2;13H"); Repaint(); return;                    // the app moved the cursor up (column clamped to 12)
+                case 40: Check("then Left/Right on that row once the cursor is there", "\x1b[D\x1b[D\x1b[D\x1b[D"); return;
+                case 41: Click(Cell(5, 0)); Check("click on the rule above the input sends nothing", ""); return;
+                case 42: Click(Cell(0, 2)); Check("click in the continuation indent of the row below sends Down", "\x1b[B"); return;
+                case 43: Feed("\x1b[3;9H"); Repaint(); return;                     // the app kept column 8
+                case 44: Check("then stops at the input start (column 2), not past it", "\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D"); return;
+                case 45: Feed("\x1b[3;3H"); Repaint(); return;
+                case 46:
+                    Click(Cell(10, 2), 1); Click(Cell(10, 2), 2);                     // double click on "delta"
+                    sent.Length = 0;
+                    string clipboard = GUIUtility.systemCopyBuffer;
+                    viewType.GetMethod("Copy", Private).Invoke(view, null);
+                    string copied = GUIUtility.systemCopyBuffer; GUIUtility.systemCopyBuffer = clipboard;
+                    if (copied != "delta") failures++;
+                    log.AppendLine((copied == "delta" ? "PASS: " : "FAIL: ") + "double click selects the word copied=[" + copied + "] expected=[delta]");
+                    return;
+                case 47:
+                    Click(Cell(3, 1)); Click(Cell(3, 1), 2);                         // double click on another row: no pending Left/Right
+                    sent.Length = 0; Feed("\x1b[2;14H"); Repaint(); return;
+                case 48: Check("a double click on another row does not finish the first click's move", ""); return;
+                // A one-cell word: double click selects it, Ctrl+C copies it and sends nothing.
+                case 49: Feed("\x1b[2J\x1b[H> a b"); Repaint(); return;
+                case 50:
+                    Click(Cell(2, 0), 1); Click(Cell(2, 0), 2); sent.Length = 0;
+                    CheckCopy("double click selects a one-cell word", "a");
+                    bool highlighted = (bool)viewType.GetMethod("Selected", Private).Invoke(view, new object[] { 2, 0 });
+                    if (!highlighted) failures++;
+                    log.AppendLine((highlighted ? "PASS: " : "FAIL: ") + "the one-cell word is drawn as selected");
+                    SendEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.C, modifiers = EventModifiers.Control });
+                    Check("Ctrl+C on a one-cell word copies instead of interrupting", "");
+                    return;
+                // Double click a word, then drag left: the first word stays selected, the new end is a whole word.
+                case 51: Feed("\x1b[2J\x1b[Halpha beta gamma"); Repaint(); return;
+                case 52:
+                    Click(Cell(7, 0), 1); sent.Length = 0;
+                    Mouse(EventType.MouseDown, Cell(7, 0), 2); Mouse(EventType.MouseDrag, Cell(2, 0)); Mouse(EventType.MouseUp, Cell(2, 0));
+                    CheckCopy("double click then drag left keeps the word and extends by words", "alpha beta");
+                    Mouse(EventType.MouseDown, Cell(7, 0), 2); Mouse(EventType.MouseDrag, Cell(12, 0)); Mouse(EventType.MouseUp, Cell(12, 0));
+                    CheckCopy("double click then drag right extends by words", "beta gamma");
+                    sent.Length = 0; return;
+                // Paste while a click on another row waits for the cursor: the old Left/Right must not follow.
+                case 53: Feed("\x1b[2J\x1b[H" + Rule + "\r\n❯ alpha beta\r\n  gamma delta\r\n" + Rule + "\x1b[3;14H"); Repaint(); return;
+                case 54:
+                    Click(Cell(8, 1));
+                    string saved = GUIUtility.systemCopyBuffer; GUIUtility.systemCopyBuffer = "Z";
+                    viewType.GetMethod("Paste", Private).Invoke(view, null);
+                    GUIUtility.systemCopyBuffer = saved;
+                    Check("click above then paste sends Up and the paste", "\x1b[AZ");
+                    Feed("\x1b[2;13H"); Repaint(); return;                           // the app shows the cursor on the clicked row
+                case 55: Check("a paste cancels the pending Left/Right of the click", ""); return;
+                // Codex: blank row inside the input. The cursor rested on "beta", then moved to the first row.
+                case 56: Feed("\x1b[2J\x1b[H\r\n› alpha\r\n\r\n  beta\r\n\r\n  model status line\x1b[4;7H"); Repaint(); return;
+                case 57: Repaint(); return;                                           // cursor rests on row 3 ("beta")
+                case 58: Feed("\x1b[2;8H"); Repaint(); return;                        // Up twice: cursor on "› alpha"
+                case 59: Repaint(); return;
+                case 60: Click(Cell(4, 3)); Check("Codex: click below a blank input row sends Down to it", "\x1b[B\x1b[B"); return;
+                case 61: Feed("\x1b[4;5H"); Repaint(); return;
+                case 62:
+                    sent.Length = 0; Click(Cell(4, 5));
+                    Check("Codex: the status line below the input is still not a target", "");
+                    return;
+                // Bordered input that shrinks from two rows to one while its prompt row stays: the rule that moved
+                // up is not a target, even though the cursor once rested on that row.
+                case 63: Feed("\x1b[2J\x1b[H" + Rule + "\r\n❯ alpha\r\n  beta\r\n" + Rule + "\x1b[3;7H"); Repaint(); return;
+                case 64: Repaint(); return;                                           // cursor rests on row 2
+                case 65: Feed("\x1b[2J\x1b[H" + Rule + "\r\n❯ alpha\r\n" + Rule + "\x1b[2;8H"); Repaint(); return;
+                case 66: sent.Length = 0; Click(Cell(5, 2)); Check("a rule that moved up as the input shrank is not a target", ""); return;
                 default:
                     log.AppendLine(failures == 0 ? "RESULT: PASS" : "RESULT: FAIL (" + failures + ")");
                     File.WriteAllText(ResultPath, log.ToString());

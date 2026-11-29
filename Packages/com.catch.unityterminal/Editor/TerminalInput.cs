@@ -370,6 +370,117 @@ namespace UnityTerminal
             }
         }
 
+        // The rows of a multi-line input around the cursor, so a click on another of its rows can move the
+        // cursor with Up/Down. Up/Down past the input's first or last row means history in these apps, so a
+        // row outside the block is never a target. Two layouts are recognised:
+        //   bordered (Claude Code): the rows between the nearest horizontal rule above and below the cursor;
+        //   prompt (Codex): from the nearest row starting with a prompt marker at or above the cursor, down
+        //     through the following non-blank rows indented like continuation rows.
+        // startColumn is where input starts on every row (just after "❯ " / "› "); continuation rows use the
+        // same indent. Returns false when neither layout is found: then only the cursor row is clickable.
+        // knownBottom (prompt layout only): the lowest row the caller has seen the cursor rest on for this
+        // prompt row. The screen cannot tell a blank row inside a Codex input from the blank row under it, so
+        // rows down to it count as input. It never extends a bordered input, and never past a rule.
+        internal static bool InputBlock(Func<int, ScreenCell[]> line, int rows, int cursorRow, out int top, out int bottom, out int startColumn)
+        {
+            return InputBlock(line, rows, cursorRow, -1, out top, out bottom, out startColumn);
+        }
+
+        internal static bool InputBlock(Func<int, ScreenCell[]> line, int rows, int cursorRow, int knownBottom, out int top, out int bottom, out int startColumn)
+        {
+            top = bottom = cursorRow; startColumn = 0;
+            if (cursorRow < 0 || cursorRow >= rows) return false;
+            int prompt = -1;
+            for (int y = cursorRow; y >= 0 && cursorRow - y <= 200; y--)
+            {
+                ScreenCell[] cells = line(y);
+                if (y != cursorRow && IsRule(cells)) break;
+                if (PromptStart(cells) >= 0) { prompt = y; break; }
+            }
+            if (prompt < 0) return false;
+            startColumn = PromptStart(line(prompt));
+            int ruleBelow = -1;
+            for (int y = cursorRow + 1; y < rows; y++) if (IsRule(line(y))) { ruleBelow = y; break; }
+            bool ruleAbove = prompt > 0 && IsRule(line(prompt - 1));
+            top = prompt;
+            if (ruleAbove && ruleBelow > cursorRow) bottom = ruleBelow - 1;
+            else
+            {
+                bottom = cursorRow;
+                while (bottom + 1 < rows && IsContinuation(line(bottom + 1), startColumn)) bottom++;
+                int limit = Math.Min(knownBottom, (ruleBelow > cursorRow ? ruleBelow : rows) - 1);
+                if (limit > bottom) bottom = limit;
+            }
+            return true;
+        }
+
+        // Claude Code draws the space after its prompt as a no-break space (U+00A0).
+        private static bool Blank(string text) { return string.IsNullOrEmpty(text) || text == " " || text == " "; }
+
+        // Column after "❯ " or "› " when the row starts with one (leading spaces allowed), else -1.
+        private static int PromptStart(ScreenCell[] cells)
+        {
+            int x = 0;
+            while (x < cells.Length && Blank(cells[x].Text) && cells[x].Width != 0) x++;
+            if (x + 1 >= cells.Length || (cells[x].Text != "❯" && cells[x].Text != "›")) return -1;
+            return Blank(cells[x + 1].Text) ? x + 2 : -1;
+        }
+
+        // A row that is only a horizontal rule (box drawing), like the lines around Claude Code's input.
+        private static bool IsRule(ScreenCell[] cells)
+        {
+            int count = 0;
+            foreach (ScreenCell cell in cells)
+            {
+                if (cell.Width == 0 || Blank(cell.Text)) continue;
+                if (cell.Text != "─" && cell.Text != "━" && cell.Text != "═") return false;
+                count++;
+            }
+            return count >= 3;
+        }
+
+        private static bool IsContinuation(ScreenCell[] cells, int indent)
+        {
+            if (TextEnd(cells, 0) == 0 || PromptStart(cells) >= 0) return false;
+            for (int x = 0; x < indent && x < cells.Length; x++) if (!Blank(cells[x].Text)) return false;
+            return true;
+        }
+
+        // Word under a double click: a run of glyphs that are not separators, or a run of separators of the
+        // same kind (spaces, or one punctuation mark). Separators follow common terminal defaults, keeping
+        // paths, URLs and identifiers (with . - / \ : _) whole. start/end are cells (end inclusive, wide
+        // glyphs included).
+        private const string WordSeparators = " \t()[]{}<>'\"`,;|│─　";
+
+        internal static void WordBounds(ScreenCell[] cells, int x, out int start, out int end)
+        {
+            start = end = x;
+            if (cells == null || x < 0 || x >= cells.Length) return;
+            while (start > 0 && cells[start].Width == 0) start--;
+            int kind = WordKind(cells[start]);
+            for (int left = start - 1; left >= 0; left--)
+            {
+                if (cells[left].Width == 0) continue;
+                if (WordKind(cells[left]) != kind || (kind == 2 && cells[left].Text != cells[start].Text)) break;
+                start = left;
+            }
+            end = start;
+            for (int right = start + 1; right < cells.Length; right++)
+            {
+                if (cells[right].Width == 0) { end = right; continue; }
+                if (WordKind(cells[right]) != kind || (kind == 2 && cells[right].Text != cells[start].Text)) break;
+                end = right;
+            }
+        }
+
+        // 0 = word glyph, 1 = blank, 2 = separator mark.
+        private static int WordKind(ScreenCell cell)
+        {
+            string text = cell.Text;
+            if (Blank(text) || text == "\t" || text == "　") return 1;
+            return text.Length == 1 && WordSeparators.IndexOf(text[0]) >= 0 ? 2 : 0;
+        }
+
         // Column just after the row's last non-blank glyph that is input (0 for a blank row); no allocation.
         // Faint (SGR 2) glyphs at or after the cursor are not input: apps draw placeholders and inline
         // suggestions there that way (Claude Code's "Try ..." and next-prompt suggestion, PSReadLine

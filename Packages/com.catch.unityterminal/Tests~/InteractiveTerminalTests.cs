@@ -213,6 +213,57 @@ namespace UnityTerminal.Tests
                 Assert(t.OnSent("\x1b[D\x1b[C\x1bOD\x1b[1;5D\x1b[F\x1b[H") == false, "Navigation is not an edit");
                 Assert(t.OnSent(" ") && t.OnSent("\x7f") && t.OnSent("\x1b[3~") && t.OnSent("\r"), "Spaces, deletions and resets are edits");
             }
+            // Multi-line input blocks, laid out as the real apps draw them (captured from Claude Code and Codex).
+            Func<TerminalScreen, string> block = s =>
+            {
+                int top, bottom, start;
+                bool found = TerminalInput.InputBlock(r => s.GetLine(r), s.Rows, s.CursorY, out top, out bottom, out start);
+                return found ? top + "-" + bottom + "@" + start : "none";
+            };
+            const string rule = "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500";
+            var claude = new TerminalScreen(40, 12);
+            // Claude Code puts a no-break space (U+00A0) after its prompt mark.
+            claude.Feed("output\r\n" + rule + "\r\n\u276f\u00a0alpha beta\r\n  gamma\r\n\r\n  second\r\n" + rule + "\r\n  status line\x1b[6;9H"); // cursor on "  second"
+            Equal("2-5@2", block(claude));                                  // between the rules, blank row included
+            claude.Feed("\x1b[5;3H"); Equal("2-5@2", block(claude));         // cursor on the blank row
+            var codex = new TerminalScreen(40, 12);
+            codex.Feed("\r\n\u203a alpha beta\r\n  lambda\r\n  second\r\n\r\n  model status\x1b[3;5H");   // cursor on "  lambda"
+            Equal("1-3@2", block(codex));                                   // prompt row down to the last indented row
+            var shell = new TerminalScreen(40, 6); shell.Feed("PS C:\\> dir\r\nPS C:\\> ab");
+            Equal("none", block(shell));                                    // no known layout: cursor row only
+            var bordered = new TerminalScreen(40, 8);
+            bordered.Feed("\u276f old prompt\r\n" + rule + "\r\n  not input\x1b[3;3H");   // a rule between the cursor and the prompt
+            Equal("none", block(bordered));
+            // knownBottom: the lowest row the cursor rested on. It extends only a Codex-style input, never past a rule.
+            Func<TerminalScreen, int, string> blockKnown = (s, known) =>
+            {
+                int top, bottom, start;
+                bool found = TerminalInput.InputBlock(r => s.GetLine(r), s.Rows, s.CursorY, known, out top, out bottom, out start);
+                return found ? top + "-" + bottom + "@" + start : "none";
+            };
+            var shrunk = new TerminalScreen(40, 8);
+            shrunk.Feed(rule + "\r\n❯ alpha\r\n" + rule + "\r\n  status\x1b[2;8H");               // was two rows; now one
+            Equal("1-1@2", blockKnown(shrunk, 2));                          // a bordered input ignores the remembered row
+            var codexBlank = new TerminalScreen(40, 8);
+            codexBlank.Feed("\r\n› alpha\r\n\r\n  beta\r\n\r\n  model status\x1b[2;8H");          // cursor on the first row
+            Equal("1-1@2", blockKnown(codexBlank, -1));                     // the blank row ends it on screen alone
+            Equal("1-3@2", blockKnown(codexBlank, 3));                      // the cursor rested on "beta"
+            var codexRule = new TerminalScreen(40, 8);
+            codexRule.Feed("› alpha\r\n\r\n" + rule + "\r\n  beta\x1b[1;8H");
+            Equal("0-1@2", blockKnown(codexRule, 3));                       // never past a rule
+            // Double-click word bounds: separators keep paths and identifiers whole.
+            Func<string, int, string> word = (text, x) =>
+            {
+                var s = new TerminalScreen(60, 2); s.Feed(text);
+                int start, end; TerminalInput.WordBounds(s.GetLine(0), x, out start, out end);
+                return start + "-" + end;
+            };
+            Equal("4-23", word("see C:\\Work\\file-name.cs now", 8));     // path with \ . - : stays one word
+            Equal("0-2", word("abc(def)", 1));
+            Equal("4-6", word("abc(def)", 5));
+            Equal("3-3", word("abc(def)", 3));                             // a single separator
+            Equal("2-5", word("ab    cd", 4));                              // a run of spaces
+            Equal("2-9", word("> \uD55C\uAE00\uC785\uB825 x", 4));       // wide glyphs: 4 glyphs, cells 2-9
             // Faint suggestion after the cursor (Claude's next-prompt suggestion, PSReadLine prediction) is not input:
             // clicking on it must not send Right, which would accept it.
             var ghost = new TerminalScreen(40, 2); ghost.Feed("> \x1b[2mrun the tests\x1b[22m\x1b[1;3H");   // empty input, cursor at 2
