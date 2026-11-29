@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using UnityEditor;
+using UnityEditor.ShortcutManagement;
 
 #pragma warning disable 618 // Font.CreateDynamicFontFromOSFont obsolete 경고 억제
 
@@ -536,9 +537,36 @@ namespace UnityTerminal
             }
         }
 
+        // Unity's Ctrl+digit window shortcuts (Scene, Game, Inspector, ...) never fire while the terminal's
+        // text input has keyboard focus, and the terminal has no use for Ctrl+digit itself. Run the menu item
+        // the shortcut manager binds to the key instead, so user rebindings are followed. Unbound combinations
+        // fall through to the terminal as before.
+        private static bool RunEditorDigitShortcut(Event e)
+        {
+            if (e.type != EventType.KeyDown || !(e.control || e.command) || e.alt) return false;
+            if (e.keyCode < KeyCode.Alpha0 || e.keyCode > KeyCode.Alpha9) return false;
+            ShortcutModifiers modifiers = ShortcutModifiers.Action | (e.shift ? ShortcutModifiers.Shift : ShortcutModifiers.None);
+            const string menuPrefix = "Main Menu/";
+            IShortcutManager manager = ShortcutManager.instance;
+            foreach (string id in manager.GetAvailableShortcutIds())
+            {
+                if (!id.StartsWith(menuPrefix, StringComparison.Ordinal)) continue;
+                KeyCombination? single = null;
+                int keys = 0;
+                foreach (KeyCombination key in manager.GetShortcutBinding(id).keyCombinationSequence) { single = key; keys++; }
+                if (keys != 1 || single.Value.keyCode != e.keyCode || single.Value.modifiers != modifiers) continue;
+                string menu = id.Substring(menuPrefix.Length);
+                // Opening or focusing a window from inside OnGUI can break the current GUI layout.
+                EditorApplication.delayCall += () => EditorApplication.ExecuteMenuItem(menu);
+                return true;
+            }
+            return false;
+        }
+
         private void OnGUI()
         {
             InitStyles();
+            if (RunEditorDigitShortcut(Event.current)) Event.current.Use();
 
             if (Event.current.rawType == EventType.MouseDown) completion.Reset();
             if (interactiveSession == null && (Event.current.type == EventType.KeyDown ||
