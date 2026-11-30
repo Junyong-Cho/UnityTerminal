@@ -370,6 +370,18 @@ namespace UnityTerminal
             }
         }
 
+        // Mouse report for an app that asked for mouse tracking (xterm protocol). button: 0 left, 1 middle,
+        // 2 right, 64/65 wheel up/down; motion adds 32 (a drag); modifiers add 4 Shift, 8 Alt, 16 Ctrl. x and y
+        // are 0-based cells. SGR form (1006): ESC [ < b ; x ; y M, release with m. Otherwise the legacy form
+        // ESC [ M b x y with each value + 32 (release as button 3), so cells past 222 are clamped.
+        public static string EncodeMouse(int button, bool release, bool motion, bool shift, bool alt, bool control, int x, int y, bool sgr)
+        {
+            int code = button + (motion ? 32 : 0) + (shift ? 4 : 0) + (alt ? 8 : 0) + (control ? 16 : 0);
+            if (sgr) return "\x1b[<" + code + ";" + (x + 1) + ";" + (y + 1) + (release ? "m" : "M");
+            if (release) code = 3 + (code & ~3);
+            return "\x1b[M" + (char)(32 + code) + (char)(32 + Math.Min(x + 1, 223)) + (char)(32 + Math.Min(y + 1, 223));
+        }
+
         // The rows of a multi-line input around the cursor, so a click on another of its rows can move the
         // cursor with Up/Down. Up/Down past the input's first or last row means history in these apps, so a
         // row outside the block is never a target. Two layouts are recognised:

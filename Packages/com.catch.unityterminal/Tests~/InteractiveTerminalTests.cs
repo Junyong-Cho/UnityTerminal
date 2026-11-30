@@ -127,6 +127,25 @@ namespace UnityTerminal.Tests
             Assert(screen.GetLine(0)[1].Style.Equals(ScreenStyle.Default), "SGR reset failed");
             screen.Feed("\x1b[2;1H\x1b[1;2mF\x1b[22mN");
             Assert(screen.GetLine(1)[0].Style.Dim && screen.GetLine(1)[0].Style.Bold && !screen.GetLine(1)[1].Style.Dim && !screen.GetLine(1)[1].Style.Bold, "SGR 2 faint or its 22 reset is incorrect");
+
+            // Mouse reporting modes, as Codex sets them (ESC [ ? 1003 ; 1006 h).
+            var mouse = new TerminalScreen(20, 4);
+            Assert(mouse.MouseTracking == 0 && !mouse.SgrMouse, "Mouse reporting is off by default");
+            mouse.Feed("\x1b[?1049h\x1b[?1003;1006h");
+            Assert(mouse.MouseTracking == 1003 && mouse.SgrMouse && mouse.Alternate, "DECSET 1003;1006 not tracked");
+            mouse.Feed("\x1b[?1002h"); Assert(mouse.MouseTracking == 1002, "DECSET 1002 not tracked");
+            mouse.Feed("\x1b[?1000l"); Assert(mouse.MouseTracking == 1002, "Resetting another mode turned reporting off");
+            mouse.Feed("\x1b[?1002l\x1b[?1006l"); Assert(mouse.MouseTracking == 0 && !mouse.SgrMouse, "DECRST did not turn reporting off");
+            mouse.Feed("\x1b[?1000h\u001bc"); Assert(mouse.MouseTracking == 0, "Reset (RIS) kept mouse reporting");   // "\x1bc" would be U+01BC
+            // Reports: SGR and legacy forms, 0-based cells in, 1-based out.
+            Equal("\x1b[<0;4;3M", TerminalInput.EncodeMouse(0, false, false, false, false, false, 3, 2, true));
+            Equal("\x1b[<0;4;3m", TerminalInput.EncodeMouse(0, true, false, false, false, false, 3, 2, true));
+            Equal("\x1b[<32;6;3M", TerminalInput.EncodeMouse(0, false, true, false, false, false, 5, 2, true));
+            Equal("\x1b[<64;1;1M", TerminalInput.EncodeMouse(64, false, false, false, false, false, 0, 0, true));
+            Equal("\x1b[<17;2;2M", TerminalInput.EncodeMouse(1, false, false, false, false, true, 1, 1, true));   // Ctrl + middle
+            Equal("\x1b[M" + (char)32 + (char)36 + (char)35, TerminalInput.EncodeMouse(0, false, false, false, false, false, 3, 2, false));
+            Equal("\x1b[M" + (char)35 + (char)36 + (char)35, TerminalInput.EncodeMouse(0, true, false, false, false, false, 3, 2, false));   // legacy release = 3
+            Equal("\x1b[M" + (char)32 + (char)255 + (char)33, TerminalInput.EncodeMouse(0, false, false, false, false, false, 400, 0, false)); // clamped
         }
         private static void Keyboard()
         {

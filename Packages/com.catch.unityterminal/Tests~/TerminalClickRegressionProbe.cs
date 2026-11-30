@@ -75,9 +75,9 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
         return new Vector2(area.x + 4 + (column + 0.5f) * width, area.y + 2 + (row + 0.5f) * height);
     }
 
-    private void Mouse(EventType type, Vector2 point, int clicks = 1, EventModifiers modifiers = EventModifiers.None)
+    private void Mouse(EventType type, Vector2 point, int clicks = 1, EventModifiers modifiers = EventModifiers.None, int button = 0)
     {
-        SendEvent(new Event { type = type, mousePosition = point, button = 0, clickCount = clicks, modifiers = modifiers });
+        SendEvent(new Event { type = type, mousePosition = point, button = button, clickCount = clicks, modifiers = modifiers });
     }
 
     private void Click(Vector2 point, int clicks = 1, EventModifiers modifiers = EventModifiers.None)
@@ -253,6 +253,51 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
                 case 64: Repaint(); return;                                           // cursor rests on row 2
                 case 65: Feed("\x1b[2J\x1b[H" + Rule + "\r\n❯ alpha\r\n" + Rule + "\x1b[2;8H"); Repaint(); return;
                 case 66: sent.Length = 0; Click(Cell(5, 2)); Check("a rule that moved up as the input shrank is not a target", ""); return;
+                // An app in the alternate screen that asked for mouse reports (Codex: 1049 + 1003;1006) gets the mouse.
+                case 67: Feed("\x1b[2J\x1b[H\x1b[?1049h\x1b[?1003;1006hcodex screen\r\n> input"); sent.Length = 0; Repaint(); return;
+                case 68:
+                    Mouse(EventType.MouseDown, Cell(3, 2)); Mouse(EventType.MouseDrag, Cell(5, 2)); Mouse(EventType.MouseUp, Cell(5, 2));
+                    Check("press, drag and release are reported to the app (SGR)", "\x1b[<0;4;3M\x1b[<32;6;3M\x1b[<0;6;3m");
+                    SendEvent(new Event { type = EventType.ScrollWheel, delta = new Vector2(0, -3), mousePosition = Cell(1, 1) });
+                    SendEvent(new Event { type = EventType.ScrollWheel, delta = new Vector2(0, 3), mousePosition = Cell(1, 1) });
+                    Check("the wheel is reported as wheel up / down", "\x1b[<64;2;2M\x1b[<65;2;2M");
+                    Mouse(EventType.MouseDown, Cell(2, 1)); Mouse(EventType.MouseDrag, new Vector2(Cell(2, 1).x, Cell(0, 0).y - 40)); Mouse(EventType.MouseUp, new Vector2(Cell(2, 1).x, Cell(0, 0).y - 40));
+                    Check("a drag past the top edge is reported on the first row", "\x1b[<0;3;2M\x1b[<32;3;1M\x1b[<0;3;1m");
+                    Mouse(EventType.MouseDown, Cell(0, 0), 1, EventModifiers.Shift); Mouse(EventType.MouseDrag, Cell(5, 0), 1, EventModifiers.Shift); Mouse(EventType.MouseUp, Cell(5, 0), 1, EventModifiers.Shift);
+                    Check("Shift + drag is the terminal's own selection (nothing sent)", "");
+                    CheckCopy("Shift + drag selects terminal text", "codex");
+                    return;
+                case 69:
+                    // Pressed, then the window loses focus before the release: the app gets the release, and a later
+                    // Shift + drag is the terminal's own selection again.
+                    Mouse(EventType.MouseDown, Cell(3, 2));
+                    viewType.GetMethod("ResetComposition").Invoke(view, null);
+                    Check("losing focus mid-gesture sends the app its release", "\x1b[<0;4;3M\x1b[<0;4;3m");
+                    Mouse(EventType.MouseDown, Cell(0, 0), 1, EventModifiers.Shift); Mouse(EventType.MouseDrag, Cell(5, 0), 1, EventModifiers.Shift); Mouse(EventType.MouseUp, Cell(5, 0), 1, EventModifiers.Shift);
+                    Check("after that, Shift + drag sends nothing", "");
+                    CheckCopy("after that, Shift + drag selects terminal text", "codex");
+                    // Right button: reported to the app (Codex copies its selection on a right click).
+                    Mouse(EventType.MouseDown, Cell(2, 1), 1, EventModifiers.None, 1); Mouse(EventType.MouseUp, Cell(2, 1), 1, EventModifiers.None, 1);
+                    Check("the right button is reported to the app", "\x1b[<2;3;2M\x1b[<2;3;2m");
+                    // Wheel: notches only; small deltas add up, a reversal drops the remainder.
+                    foreach (float d in new[] { 0.01f, 0.01f, 1.5f, 1.5f, -3f, 6f })
+                        SendEvent(new Event { type = EventType.ScrollWheel, delta = new Vector2(0, d), mousePosition = Cell(1, 1) });
+                    Check("wheel reports follow whole notches", "\x1b[<65;2;2M\x1b[<64;2;2M\x1b[<65;2;2M\x1b[<65;2;2M");
+                    return;
+                case 70:
+                    // Pressed, then the app stops asking for the mouse and leaves the alternate screen: the rest of
+                    // the gesture is dropped, not typed into the screen that follows.
+                    Mouse(EventType.MouseDown, Cell(3, 2));
+                    sent.Length = 0;
+                    Feed("\x1b[?1003l\x1b[?1006l\x1b[?1049l");
+                    Mouse(EventType.MouseDrag, Cell(6, 2)); Mouse(EventType.MouseUp, Cell(6, 2));
+                    Check("a gesture the app no longer owns is dropped", "");
+                    Feed("\x1b[?1049h\x1b[?1003;1006h"); Repaint();
+                    return;
+                case 71: Feed("\x1b[?1003l\x1b[?1006l"); Repaint(); return;
+                // Normal screen with mouse reports on (Claude Code): the terminal keeps the mouse.
+                case 72: Feed("\x1b[?1049l\x1b[2J\x1b[H> abc def"); sent.Length = 0; Repaint(); return;
+                case 73: Click(Cell(4, 0)); Check("normal screen: a click still moves the cursor with Left keys", "\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D"); return;
                 default:
                     log.AppendLine(failures == 0 ? "RESULT: PASS" : "RESULT: FAIL (" + failures + ")");
                     File.WriteAllText(ResultPath, log.ToString());

@@ -64,6 +64,24 @@ namespace UnityTerminal
         public int CursorShape { get; private set; }
         public bool ApplicationCursor { get; private set; }
         public bool BracketedPaste { get; private set; }
+        // Mouse reporting the app asked for: DECSET 1000 (press/release), 1002 (+ drag), 1003 (+ any motion),
+        // 0 = none; SgrMouse = 1006 (SGR form). The view forwards mouse events to such an app.
+        public int MouseTracking { get; private set; }
+        public bool SgrMouse { get; private set; }
+
+        // The display state stores the mouse modes above the cursor shape (0-6) in the same int, so the
+        // snapshot format is unchanged: a host that predates them sends 0 there, which reads as "none".
+        private int MouseBits()
+        {
+            int tracking = MouseTracking == 1000 ? 1 : MouseTracking == 1002 ? 2 : MouseTracking == 1003 ? 3 : 0;
+            return tracking | (SgrMouse ? 4 : 0);
+        }
+        private void SetMouseBits(int bits)
+        {
+            int tracking = bits & 3;
+            MouseTracking = tracking == 1 ? 1000 : tracking == 2 ? 1002 : tracking == 3 ? 1003 : 0;
+            SgrMouse = (bits & 4) != 0;
+        }
         public bool Alternate { get { return page == alternate; } }
         public int HistoryCount { get { return Alternate ? 0 : history.Count; } }
         public string Title { get; private set; }
@@ -345,6 +363,8 @@ namespace UnityTerminal
             else if (mode == 7) autoWrap = enabled;
             else if (mode == 25) CursorVisible = enabled;
             else if (mode == 2004) BracketedPaste = enabled;
+            else if (mode == 1000 || mode == 1002 || mode == 1003) { if (enabled) MouseTracking = mode; else if (MouseTracking == mode) MouseTracking = 0; }
+            else if (mode == 1006) SgrMouse = enabled;
             else if (mode == 47 || mode == 1047 || mode == 1049)
             {
                 if (enabled && !Alternate)
@@ -446,7 +466,7 @@ namespace UnityTerminal
         public void Reset()
         {
             style = ScreenStyle.Default; primary = NewPage(); page = primary; alternate = null; history.Clear();
-            CursorVisible = true; ApplicationCursor = false; BracketedPaste = false; originMode = false; autoWrap = true;
+            CursorVisible = true; ApplicationCursor = false; BracketedPaste = false; MouseTracking = 0; SgrMouse = false; originMode = false; autoWrap = true;
             state = ParseState.Text; highSurrogate = '\0'; sequence.Length = 0; LastAlternateText = null; Version++;
         }
         public string GetText() { return PageText(page); }
@@ -454,7 +474,7 @@ namespace UnityTerminal
         internal void WriteDisplayState(BinaryWriter writer)
         {
             writer.Write(Columns); writer.Write(Rows); writer.Write(CursorX); writer.Write(CursorY);
-            writer.Write(CursorVisible); writer.Write(CursorShape); writer.Write(ApplicationCursor); writer.Write(BracketedPaste); writer.Write(Alternate);
+            writer.Write(CursorVisible); writer.Write(CursorShape | (MouseBits() << 8)); writer.Write(ApplicationCursor); writer.Write(BracketedPaste); writer.Write(Alternate);
             writer.Write(Title ?? ""); writer.Write(LastAlternateText ?? "");
             writer.Write(HistoryCount);
             if (!Alternate) foreach (ScreenCell[] line in history) WriteLine(writer, line);
@@ -484,7 +504,10 @@ namespace UnityTerminal
             ValidateSize(columns, rows); Columns = columns; Rows = rows;
             int x = reader.ReadInt32(), y = reader.ReadInt32();
             if (x < 0 || x >= columns || y < 0 || y >= rows) throw new InvalidDataException("Invalid terminal cursor.");
-            CursorVisible = reader.ReadBoolean(); CursorShape = reader.ReadInt32();
+            CursorVisible = reader.ReadBoolean();
+            int shape = reader.ReadInt32();
+            CursorShape = shape & 0xff;
+            SetMouseBits(shape >> 8);
             ApplicationCursor = reader.ReadBoolean(); BracketedPaste = reader.ReadBoolean(); bool isAlternate = reader.ReadBoolean();
             Title = reader.ReadString(); LastAlternateText = reader.ReadString();
             int count = reader.ReadInt32();

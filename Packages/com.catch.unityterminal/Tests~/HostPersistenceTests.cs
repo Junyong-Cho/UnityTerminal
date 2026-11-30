@@ -131,6 +131,16 @@ namespace UnityTerminal.Tests
             Require(!faintLine[0].Style.Dim && faintLine[1].Style.Dim && !faintLine[1].Style.Inverse && faintLine[2].Style.Dim && faintLine[2].Style.Inverse &&
                 !faintLine[3].Style.Dim && faintLine[3].Style.Inverse && !faintLine[4].Style.Dim && !faintLine[4].Style.Inverse,
                 "Display state snapshot lost faint or inverse cells");
+            // Mouse modes travel with the cursor shape (same int); an older host's plain shape reads as no mouse.
+            var mouseScreen = new TerminalScreen(20, 2);
+            mouseScreen.Feed("\x1b[4 q\x1b[?1049h\x1b[?1003;1006h");
+            var mouseCopy = new TerminalScreen(2, 2);
+            TerminalHostProtocol.Decode(TerminalHostProtocol.Encode(mouseScreen.WriteDisplayState), mouseCopy.ReadDisplayState);
+            Require(mouseCopy.CursorShape == 4 && mouseCopy.MouseTracking == 1003 && mouseCopy.SgrMouse, "Display state snapshot lost mouse modes or cursor shape");
+            var plain = new TerminalScreen(20, 2); plain.Feed("\x1b[4 q");
+            var plainCopy = new TerminalScreen(2, 2);
+            TerminalHostProtocol.Decode(TerminalHostProtocol.Encode(plain.WriteDisplayState), plainCopy.ReadDisplayState);
+            Require(plainCopy.CursorShape == 4 && plainCopy.MouseTracking == 0 && !plainCopy.SgrMouse, "A plain cursor shape read as mouse modes");
             Console.WriteLine("PASS: compressed snapshots preserve styled buffers, Unicode cells, cursor and app modes");
         }
         private static void OwnerExit(string host, string probe, string executable, string directory)

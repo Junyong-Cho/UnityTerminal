@@ -39,7 +39,8 @@ namespace UnityTerminal
 
         public InteractiveTerminalView(TerminalScreen screen) { this.screen = screen; }
 
-        public void ResetComposition() { composition.Reset(); }
+        // Called when the window loses focus: a forwarded mouse gesture cannot finish there either.
+        public void ResetComposition() { composition.Reset(); EndForwardedGesture(true); }
 
         [Serializable] internal sealed class ViewState
         {
@@ -406,10 +407,24 @@ namespace UnityTerminal
                 ownsFocus = true;
                 GUI.FocusControl("InteractiveTerminal");
                 if (GUI.GetNameOfFocusedControl() == "InteractiveTerminal") control = GUIUtility.keyboardControl;
-                if (mouse.button == 1)
+                EndForwardedGesture(true); // a gesture whose release never arrived (focus lost, other window)
+                if (ForwardsMouse(mouse))
+                {
+                    // Unity buttons 0 left, 1 right, 2 middle -> xterm 0, 2, 1. The right button goes to the app too:
+                    // Codex copies its selection on a right click. Shift + right click opens the terminal's menu.
+                    forwardedButton = mouse.button == 1 ? 2 : mouse.button == 2 ? 1 : 0;
+                    forwardedCell = CellAt(mouse.mousePosition);
+                    forwardedSgr = screen.SgrMouse;
+                    selectionStart = selectionEnd = -1; selectionLines = null;
+                    SendMouse(forwardedButton, false, false, mouse, forwardedCell, forwardedSgr);
+                    GUIUtility.hotControl = control;
+                }
+                else if (mouse.button == 1)
                 {
                     var menu = new GenericMenu();
-                    menu.AddItem(new GUIContent("Copy"), false, Copy);
+                    // Without a selection Copy takes the whole screen; say so (in an app that selects text itself,
+                    // its selection is copied by the app, not here).
+                    menu.AddItem(new GUIContent(HasSelection ? "Copy" : "Copy Screen"), false, Copy);
                     menu.AddItem(new GUIContent("Paste"), false, Paste);
                     menu.AddSeparator("");
                     menu.AddItem(new GUIContent("Copy diagnostics"), false, () => { GUIUtility.systemCopyBuffer = diagnosticsAtClick; });
@@ -438,6 +453,26 @@ namespace UnityTerminal
                 }
                 e.Use(); return true;
             }
+            if (forwardedButton >= 0 && (mouse.type == EventType.MouseDrag || mouse.type == EventType.MouseUp))
+            {
+                // The app stopped asking for the mouse (or left the alternate screen) mid-gesture: it no longer
+                // owns it, so the rest of the gesture is dropped instead of being typed into what follows.
+                if (!AppWantsMouse) { EndForwardedGesture(false); e.Use(); return true; }
+                // Past the edges the cell is clamped to the first or last row, as other terminals do; apps that
+                // select text (Codex) scroll their own view while the mouse is held there.
+                int cell = CellAt(mouse.mousePosition);
+                if (mouse.type == EventType.MouseUp)
+                {
+                    SendMouse(forwardedButton, true, false, mouse, cell, forwardedSgr);
+                    forwardedButton = -1; GUIUtility.hotControl = 0;
+                }
+                else if (screen.MouseTracking >= 1002 && cell != forwardedCell)
+                {
+                    forwardedCell = cell;
+                    SendMouse(forwardedButton, false, true, mouse, cell, forwardedSgr);
+                }
+                e.Use(); return true;
+            }
             if (selecting && mouse.type == EventType.MouseDrag)
             {
                 dragPosition = mouse.mousePosition;
@@ -458,6 +493,11 @@ namespace UnityTerminal
             {
                 // Wheel while the button is held: scroll the snapshot and keep extending the selection.
                 ScrollWheel(e.delta.y, true);
+                e.Use(); return true;
+            }
+            if (e.type == EventType.ScrollWheel && bounds.Contains(e.mousePosition) && ForwardsMouse(e))
+            {
+                ForwardWheel(e);
                 e.Use(); return true;
             }
             if (e.type == EventType.ScrollWheel && bounds.Contains(e.mousePosition))
@@ -719,6 +759,55 @@ namespace UnityTerminal
                 default:
                     return key >= KeyCode.F1 && key <= KeyCode.F12 ? TerminalKey.F1 + (key - KeyCode.F1) : TerminalKey.Character;
             }
+        }
+
+        // Mouse forwarding. An app that asked for mouse reports (Codex: DECSET 1003 + 1006) and draws in the
+        // alternate screen gets the mouse, as in other terminals: it selects and scrolls its own history, which
+        // the terminal does not have there. Claude Code also asks for mouse reports but uses the normal screen,
+        // so it keeps the terminal's selection, click-to-move and double click. Shift + mouse is always the
+        // terminal's own: selection, and Shift + right click for the context menu.
+        // A forwarded gesture (press .. release) keeps the report form it started with.
+        private int forwardedButton = -1, forwardedCell = -1;
+        private bool forwardedSgr;
+        private float wheelRemainder;
+        // One wheel report per notch: Unity reports a notch as delta 3 (lines); smaller deltas (touchpads,
+        // high-resolution wheels) add up until they make a notch.
+        private const float WheelNotch = 3f;
+
+        private bool AppWantsMouse { get { return screen.MouseTracking != 0 && screen.Alternate; } }
+
+        private bool ForwardsMouse(Event mouse)
+        {
+            return AppWantsMouse && scrollBack == 0 && !mouse.shift;
+        }
+
+        private void SendMouse(int button, bool release, bool motion, Event mouse, int cell, bool sgr)
+        {
+            SendText(TerminalInput.EncodeMouse(button, release, motion, false, mouse != null && mouse.alt,
+                mouse != null && (mouse.control || mouse.command), cell % screen.Columns, cell / screen.Columns, sgr));
+        }
+
+        // Ends a forwarded gesture whose release did not reach us (focus lost, a new press). The app is sent the
+        // release only while it still asks for the mouse; otherwise the gesture is just dropped.
+        private void EndForwardedGesture(bool releaseIfOwned)
+        {
+            if (forwardedButton < 0) return;
+            if (releaseIfOwned && AppWantsMouse) SendMouse(forwardedButton, true, false, null, Math.Max(0, forwardedCell), forwardedSgr);
+            forwardedButton = -1;
+            if (GUIUtility.hotControl == control && control != 0) GUIUtility.hotControl = 0;
+        }
+
+        private void ForwardWheel(Event e)
+        {
+            float delta = e.delta.y;
+            if (delta == 0 || float.IsNaN(delta) || float.IsInfinity(delta)) return;
+            if (wheelRemainder != 0 && Mathf.Sign(delta) != Mathf.Sign(wheelRemainder)) wheelRemainder = 0;
+            wheelRemainder += delta / WheelNotch;
+            int steps = (int)wheelRemainder;
+            if (steps == 0) return;
+            wheelRemainder -= steps;
+            int cell = CellAt(e.mousePosition);
+            for (int i = Math.Min(Math.Abs(steps), 10); i > 0; i--) SendMouse(steps < 0 ? 64 : 65, false, false, e, cell, screen.SgrMouse);
         }
 
         private int CellAt(Vector2 mouse)
