@@ -134,6 +134,8 @@ namespace UnityTerminal.Tests
                         screen.GetType().GetMethod("Feed").Invoke(screen, new object[] { "\x1b[?2004h" });
                         view = Activator.CreateInstance(Base.Assembly.GetType("UnityTerminal.InteractiveTerminalView"), new[] { screen });
                         view.GetType().GetField("Send").SetValue(view, (Action<string>)(value => sent.Append(value)));
+                        // Synthetic events: no physical button is down, so the view must not read it as released.
+                        view.GetType().GetField("ButtonHeld", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(view, (Func<int, bool>)(button => true));
                         interactive = true; break;
                     case 9:
                         Press(KeyCode.Return, '\r', true);

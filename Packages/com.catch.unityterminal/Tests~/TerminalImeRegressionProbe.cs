@@ -191,6 +191,8 @@ namespace UnityTerminal.Tests
             Type viewType = assembly.GetType("UnityTerminal.InteractiveTerminalView");
             view = Activator.CreateInstance(viewType, new[] { screen });
             viewType.GetField("Send").SetValue(view, (Action<string>)(text => sent.Append(text)));
+            // Synthetic events: no physical button is down, so the view must not read it as released.
+            view.GetType().GetField("ButtonHeld", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(view, (Func<int, bool>)(button => true));
             interactive = true; painted = false;
         }
         private void EnableKoreanKeyboard()

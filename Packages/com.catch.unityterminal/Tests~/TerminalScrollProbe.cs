@@ -51,6 +51,8 @@ namespace UnityTerminal.Tests
             viewType.GetField("bounds", Hidden).SetValue(view, new Rect(100, 50, 300, 200));
             var sent = new StringBuilder();
             viewType.GetField("Send").SetValue(view, (Action<string>)(value => sent.Append(value)));
+            // Synthetic events: no physical button is down, so the view must not read it as released.
+            view.GetType().GetField("ButtonHeld", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(view, (Func<int, bool>)(button => true));
             for (int i = 0; i < 40; i++) Feed(screen, "line-" + i + "\r\n");
             int history = (int)Property(screen, "HistoryCount");
             Require(history > 20, "No scroll history in fixture");

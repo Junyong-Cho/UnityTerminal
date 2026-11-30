@@ -28,7 +28,8 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
     private Type viewType;
     private readonly StringBuilder sent = new StringBuilder();
     private readonly StringBuilder log = new StringBuilder();
-    private int stage, failures;
+    private int stage, failures, releasedScroll;
+    private bool buttonHeld = true;
     private double next, delay;
     private bool painted, primed;
     private Font font;
@@ -53,6 +54,8 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
         screenType.GetMethod("Feed").Invoke(screen, new object[] { "output line\r\n> abc def" });
         view = Activator.CreateInstance(viewType, new[] { screen });
         viewType.GetField("Send").SetValue(view, (Action<string>)(text => sent.Append(text)));
+        // Synthetic events: the button reads as held until a case lets it go (a release that never arrived).
+        viewType.GetField("ButtonHeld", Private).SetValue(view, (Func<int, bool>)(button => buttonHeld));
         font = Font.CreateDynamicFontFromOSFont("Consolas", 12);
         next = EditorApplication.timeSinceStartup + 0.5;
         EditorApplication.update += Tick;
@@ -294,10 +297,64 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
                     Check("a gesture the app no longer owns is dropped", "");
                     Feed("\x1b[?1049h\x1b[?1003;1006h"); Repaint();
                     return;
-                case 71: Feed("\x1b[?1003l\x1b[?1006l"); Repaint(); return;
+                case 71:
+                    // Released outside the window and the release never reaches the view: the app still gets it.
+                    Mouse(EventType.MouseDown, Cell(3, 2)); Mouse(EventType.MouseDrag, new Vector2(Cell(3, 2).x, Cell(0, 0).y - 40));
+                    sent.Length = 0; buttonHeld = false; Repaint(); return;
+                case 72:
+                    Check("a release that never arrived is reported to the app", "\x1b[<0;4;1m");
+                    buttonHeld = true;
+                    Feed("\x1b[?1003l\x1b[?1006l\x1b[?1049l\x1b[2J\x1b[H");
+                    for (int i = 0; i < 400; i++) Feed("history line " + i + "\r\n");
+                    Feed("> prompt"); sent.Length = 0; Repaint(); return;
+                case 73:
+                    // Terminal's own selection held past the top edge: it auto-scrolls...
+                    Mouse(EventType.MouseDown, Cell(4, 5)); Mouse(EventType.MouseDrag, new Vector2(Cell(4, 5).x, Cell(0, 0).y - 40));
+                    Repaint(); return;
+                case 74:
+                    {
+                        int scrolled = (int)viewType.GetField("scrollBack", Private).GetValue(view);
+                        if (scrolled == 0) failures++;
+                        log.AppendLine((scrolled > 0 ? "PASS: " : "FAIL: ") + "held past the top edge, the selection auto-scrolls scrollBack=" + scrolled);
+                        buttonHeld = false; Repaint(); return; // ...then the button goes up outside the window
+                    }
+                case 75:
+                    {
+                        releasedScroll = (int)viewType.GetField("scrollBack", Private).GetValue(view);
+                        bool stillSelecting = (bool)viewType.GetField("selecting", Private).GetValue(view);
+                        if (stillSelecting) failures++;
+                        log.AppendLine((stillSelecting ? "FAIL: " : "PASS: ") + "a release that never arrived ends the drag selection");
+                        Repaint(); return;
+                    }
+                case 76:
+                    {
+                        int scrollNow = (int)viewType.GetField("scrollBack", Private).GetValue(view);
+                        bool scrolling = (bool)viewType.GetProperty("AutoScrolling").GetValue(view);
+                        bool bad = scrolling || scrollNow != releasedScroll;
+                        if (bad) failures++;
+                        log.AppendLine((bad ? "FAIL: " : "PASS: ") + "after that release auto-scroll stops scrollBack=" + releasedScroll + "->" + scrollNow + " autoScrolling=" + scrolling);
+                        string kept = GUIUtility.systemCopyBuffer; viewType.GetMethod("Copy", Private).Invoke(view, null); string selected = GUIUtility.systemCopyBuffer; GUIUtility.systemCopyBuffer = kept;
+                        bool keptSelection = selected.Contains("history line") && selected.Contains("\n");
+                        if (!keptSelection) failures++;
+                        log.AppendLine((keptSelection ? "PASS: " : "FAIL: ") + "the text selected before the release stays selected (" + selected.Split('\n').Length + " lines)");
+                        buttonHeld = true; Key(KeyCode.Escape); sent.Length = 0; Repaint(); return;
+                    }
                 // Normal screen with mouse reports on (Claude Code): the terminal keeps the mouse.
-                case 72: Feed("\x1b[?1049l\x1b[2J\x1b[H> abc def"); sent.Length = 0; Repaint(); return;
-                case 73: Click(Cell(4, 0)); Check("normal screen: a click still moves the cursor with Left keys", "\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D"); return;
+                case 77: Feed("\x1b[2J\x1b[H> abc def"); sent.Length = 0; Repaint(); return;
+                case 78: Click(Cell(4, 0)); Check("normal screen: a click still moves the cursor with Left keys", "\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D"); return;
+                // A plain click inside the view whose button is already up at a repaint before its MouseUp is
+                // processed: the release check must leave it to the MouseUp (click-to-move still works).
+                case 79: Feed("\x1b[2J\x1b[H> abc def"); Mouse(EventType.MouseDown, Cell(4, 0)); buttonHeld = false; Repaint(); return;
+                case 80:
+                    Mouse(EventType.MouseUp, Cell(4, 0)); buttonHeld = true;
+                    Check("a click whose button went up before its MouseUp still moves the cursor", "\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
+                    Feed("\x1b[?1049h\x1b[?1003;1006h"); Repaint(); return;
+                case 81: Mouse(EventType.MouseDown, Cell(3, 2)); sent.Length = 0; buttonHeld = false; Repaint(); return;
+                case 82:
+                    Check("a forwarded click inside is not released early by the button check", "");
+                    Mouse(EventType.MouseUp, Cell(3, 2)); buttonHeld = true;
+                    Check("its own MouseUp then releases it once", "\x1b[<0;4;3m");
+                    Feed("\x1b[?1003l\x1b[?1006l\x1b[?1049l"); Repaint(); return;
                 default:
                     log.AppendLine(failures == 0 ? "RESULT: PASS" : "RESULT: FAIL (" + failures + ")");
                     File.WriteAllText(ResultPath, log.ToString());

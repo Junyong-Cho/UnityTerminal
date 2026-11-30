@@ -54,6 +54,8 @@ internal sealed class TerminalFocusRegressionProbe : EditorWindow
         screenType.GetMethod("Feed").Invoke(screen, new object[] { "prompt> " });
         view = Activator.CreateInstance(viewType, new[] { screen });
         viewType.GetField("Send").SetValue(view, (Action<string>)(text => sent.Append(text)));
+        // Synthetic events: no physical button is down, so the view must not read it as released.
+        view.GetType().GetField("ButtonHeld", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(view, (Func<int, bool>)(button => true));
         font = Font.CreateDynamicFontFromOSFont("Consolas", 12);
         next = EditorApplication.timeSinceStartup + 0.5;
         EditorApplication.update += Tick;

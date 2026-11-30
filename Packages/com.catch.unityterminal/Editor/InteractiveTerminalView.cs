@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Text;
 using UnityEditor;
 using UnityEngine;
@@ -195,6 +196,10 @@ namespace UnityTerminal
                 Event.current.type == EventType.ValidateCommand || Event.current.type == EventType.ExecuteCommand ||
                 Event.current.type == EventType.MouseDown || Event.current.type == EventType.MouseDrag ||
                 Event.current.type == EventType.MouseUp ? new Event(Event.current) : null;
+            // A release outside the window arrives as an ignored event (type Ignore, rawType MouseUp). Read it as
+            // the release, or a drag that left the window would keep selecting and auto-scrolling after it.
+            if (inputEvent == null && Event.current.rawType == EventType.MouseUp && (selecting || forwardedButton >= 0))
+                inputEvent = new Event(Event.current) { type = EventType.MouseUp };
             if (compositionStyle == null) compositionStyle = new GUIStyle { clipping = TextClipping.Clip, richText = false, wordWrap = false };
             compositionStyle.font = font;
             compositionStyle.fontSize = fontSize;
@@ -248,6 +253,7 @@ namespace UnityTerminal
         private void Paint(bool windowFocused)
         {
             EditorGUI.DrawRect(bounds, Rgb(0x1e1e1e));
+            EndGestureIfReleased();
             UpdateAutoScroll();
             scrollBack = SnapshotActive ? Mathf.Clamp(scrollBack, MinSnapshotScroll, MaxSnapshotScroll) : Mathf.Clamp(scrollBack, 0, screen.HistoryCount);
             // BeginClip adds no control ID, so repaint-only drawing cannot shift the input ID.
@@ -413,7 +419,8 @@ namespace UnityTerminal
                     // Unity buttons 0 left, 1 right, 2 middle -> xterm 0, 2, 1. The right button goes to the app too:
                     // Codex copies its selection on a right click. Shift + right click opens the terminal's menu.
                     forwardedButton = mouse.button == 1 ? 2 : mouse.button == 2 ? 1 : 0;
-                    forwardedCell = CellAt(mouse.mousePosition);
+                    forwardedUnityButton = mouse.button;
+                    forwardedCell = CellAt(mouse.mousePosition); forwardedPosition = mouse.mousePosition;
                     forwardedSgr = screen.SgrMouse;
                     selectionStart = selectionEnd = -1; selectionLines = null;
                     SendMouse(forwardedButton, false, false, mouse, forwardedCell, forwardedSgr);
@@ -460,7 +467,7 @@ namespace UnityTerminal
                 if (!AppWantsMouse) { EndForwardedGesture(false); e.Use(); return true; }
                 // Past the edges the cell is clamped to the first or last row, as other terminals do; apps that
                 // select text (Codex) scroll their own view while the mouse is held there.
-                int cell = CellAt(mouse.mousePosition);
+                int cell = CellAt(mouse.mousePosition); forwardedPosition = mouse.mousePosition;
                 if (mouse.type == EventType.MouseUp)
                 {
                     SendMouse(forwardedButton, true, false, mouse, cell, forwardedSgr);
@@ -665,7 +672,7 @@ namespace UnityTerminal
         private int pendingClickRow = -1, pendingClickColumn;
         private DateTime pendingClickUntil;
         private static readonly TimeSpan PendingClickTimeout = TimeSpan.FromSeconds(1.5), PendingClickQuiet = TimeSpan.FromMilliseconds(120);
-        public bool NeedsRepaint { get { return AutoScrolling || pendingClickRow >= 0; } }
+        public bool NeedsRepaint { get { return AutoScrolling || pendingClickRow >= 0 || selecting || forwardedButton >= 0; } }
 
         private void FinishPendingClick()
         {
@@ -795,6 +802,39 @@ namespace UnityTerminal
             if (releaseIfOwned && AppWantsMouse) SendMouse(forwardedButton, true, false, null, Math.Max(0, forwardedCell), forwardedSgr);
             forwardedButton = -1;
             if (GUIUtility.hotControl == control && control != 0) GUIUtility.hotControl = 0;
+        }
+
+        // A release outside the window may never reach this view (Unity can hand it to the window under the
+        // mouse, or deliver it ignored), which left a drag selecting and auto-scrolling, or an app's drag held,
+        // after the button was up. Each repaint during a gesture checks the button itself and ends the gesture
+        // the way a release would. Only while the mouse was last seen outside the view: inside it the release
+        // event does arrive, and a repaint can run between the button going up and that MouseUp, which must
+        // still finish a plain click (click-to-move). Tests replace ButtonHeld; off Windows it reads as held.
+        internal Func<int, bool> ButtonHeld = NativeButtonHeld;
+        private int forwardedUnityButton;
+        private Vector2 forwardedPosition;
+
+        private void EndGestureIfReleased()
+        {
+            if (selecting && !bounds.Contains(dragPosition) && !ButtonHeld(0))
+            {
+                selecting = false; AutoScrolling = false; autoScrollTime = 0;
+                if (GUIUtility.hotControl == control && control != 0) GUIUtility.hotControl = 0;
+                if (!HasSelection) selectionLines = null;
+            }
+            if (forwardedButton >= 0 && !bounds.Contains(forwardedPosition) && !ButtonHeld(forwardedUnityButton)) EndForwardedGesture(true);
+        }
+
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+
+        private static bool NativeButtonHeld(int unityButton)
+        {
+            if (Application.platform != RuntimePlatform.WindowsEditor) return true;
+            // GetAsyncKeyState reads physical buttons; Unity's are logical (swapped for left-handed mice).
+            bool swapped = GetSystemMetrics(23) != 0; // SM_SWAPBUTTON
+            int key = unityButton == 2 ? 0x04 : (unityButton == 1) != swapped ? 0x02 : 0x01;
+            return (GetAsyncKeyState(key) & 0x8000) != 0;
         }
 
         private void ForwardWheel(Event e)
