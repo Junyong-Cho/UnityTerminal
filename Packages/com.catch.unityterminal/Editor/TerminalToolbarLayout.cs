@@ -11,7 +11,7 @@ namespace UnityTerminal
     {
         public const float ShellPopupWidth = 165, MinShellPopupWidth = 80;
         public const float FontLabelWidth = 55, FontSliderWidth = 130, Gap = 10;
-        public const float ClearWidth = 50, StopWidth = 45, RestartWidth = 60;
+        public const float ClearWidth = 50, StopWidth = 45, RestartWidth = 60, NewTabWidth = 24;
         // Space the full layout keeps for the status/directory labels before collapsing.
         public const float LabelReserve = 60;
         // Toolbar edge padding and item margins.
@@ -20,18 +20,19 @@ namespace UnityTerminal
         public bool CollapseSettings;
         public float ShellWidth;
 
-        public static float ButtonsWidth(bool showStop)
+        // The new-tab button shows only in the full layout; collapsed, it is an item of the View menu instead,
+        // so the narrowest window (300) still fits Clear/Stop/Restart.
+        public static float ButtonsWidth(bool showStop, bool newTabButton)
         {
-            return ClearWidth + (showStop == true ? StopWidth : 0) + RestartWidth;
+            return ClearWidth + (showStop == true ? StopWidth : 0) + RestartWidth + (newTabButton == true ? NewTabWidth : 0);
         }
 
         public static TerminalToolbarLayout Compute(float windowWidth, float autoScrollWidth, float viewMenuWidth, bool showStop)
         {
             float available = windowWidth - Padding;
-            float buttons = ButtonsWidth(showStop);
-            float full = ShellPopupWidth + Gap + FontLabelWidth + FontSliderWidth + Gap + autoScrollWidth + LabelReserve + Gap + buttons;
+            float full = ShellPopupWidth + Gap + FontLabelWidth + FontSliderWidth + Gap + autoScrollWidth + LabelReserve + Gap + ButtonsWidth(showStop, true);
             if (full <= available) return new TerminalToolbarLayout { CollapseSettings = false, ShellWidth = ShellPopupWidth };
-            float shell = available - viewMenuWidth - buttons - LabelReserve;
+            float shell = available - viewMenuWidth - ButtonsWidth(showStop, false) - LabelReserve;
             shell = Mathf.Clamp(shell, MinShellPopupWidth, ShellPopupWidth);
             return new TerminalToolbarLayout { CollapseSettings = true, ShellWidth = shell };
         }
@@ -39,9 +40,8 @@ namespace UnityTerminal
         // Width taken by items that never shrink; must not exceed windowWidth - Padding.
         public float FixedWidth(float autoScrollWidth, float viewMenuWidth, bool showStop)
         {
-            float buttons = ButtonsWidth(showStop);
-            if (CollapseSettings == true) return ShellWidth + viewMenuWidth + buttons;
-            return ShellWidth + Gap + FontLabelWidth + FontSliderWidth + Gap + autoScrollWidth + Gap + buttons;
+            if (CollapseSettings == true) return ShellWidth + viewMenuWidth + ButtonsWidth(showStop, false);
+            return ShellWidth + Gap + FontLabelWidth + FontSliderWidth + Gap + autoScrollWidth + Gap + ButtonsWidth(showStop, true);
         }
     }
 }

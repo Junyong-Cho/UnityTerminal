@@ -12,14 +12,87 @@ namespace UnityTerminal
 {
     public class UnityTerminalWindow : EditorWindow
     {
-        [MenuItem("Window/Terminal")]
+        // Several terminals are separate editor windows, so Unity docks them as tabs ("Terminal",
+        // "Terminal (2)", ...). Each has its own shell, hidden host and interactive session.
+        //
+        // Window/Terminal: opens the first terminal, or goes to the terminal used last; pressed again while a
+        // terminal has focus, goes to the next one. The behavior belongs to the menu item, so it follows
+        // whatever shortcut the user binds to it.
+        [MenuItem("Window/Terminal", false, 2100)]
         public static void ShowWindow()
         {
-            UnityTerminalWindow window = GetWindow<UnityTerminalWindow>("Terminal");
-            GUIContent iconContent = EditorGUIUtility.IconContent("UnityEditor.ConsoleWindow");
-            window.titleContent = new GUIContent("Terminal", iconContent != null ? iconContent.image : null);
+            List<UnityTerminalWindow> terminals = OpenTerminals();
+            if (terminals.Count == 0) { OpenNewTab(null); return; }
+            UnityTerminalWindow target;
+            int current = terminals.IndexOf(focusedWindow as UnityTerminalWindow);
+            if (current >= 0) target = terminals[(current + 1) % terminals.Count];
+            else
+            {
+                target = terminals[0];
+                foreach (UnityTerminalWindow terminal in terminals) if (terminal.lastFocusTime > target.lastFocusTime) target = terminal;
+            }
+            target.Show();
+            target.Focus();
+        }
+
+        // A new terminal tab in the project folder, with the shell of the terminal in use (if any).
+        [MenuItem("Window/Terminal (New Tab)", false, 2101)]
+        public static void NewTabMenu()
+        {
+            List<UnityTerminalWindow> terminals = OpenTerminals();
+            UnityTerminalWindow source = focusedWindow as UnityTerminalWindow;
+            if (source == null || !terminals.Contains(source))
+            {
+                source = null;
+                foreach (UnityTerminalWindow terminal in terminals) if (source == null || terminal.lastFocusTime > source.lastFocusTime) source = terminal;
+            }
+            OpenNewTab(source);
+        }
+
+        private static readonly GUIContent NewTabContent = new GUIContent("+", "New terminal tab (same shell, project folder)");
+        // Settings for the window being created: OnEnable starts its shell before CreateWindow returns.
+        private static string newTabShell;
+
+        private static void OpenNewTab(UnityTerminalWindow source)
+        {
+            bool first = OpenTerminals().Count == 0;
+            newTabShell = source == null ? null : source.shellType;
+            UnityTerminalWindow window;
+            try
+            {
+                // The first terminal opens where Unity puts a new window; the next ones dock next to it.
+                window = first ? GetWindow<UnityTerminalWindow>() : CreateWindow<UnityTerminalWindow>(typeof(UnityTerminalWindow));
+            }
+            finally { newTabShell = null; }
             window.minSize = new Vector2(300, 200);
             window.Show();
+            window.Focus();
+        }
+
+        // Real terminal windows in tab order (test windows derived from this class are left out).
+        private static List<UnityTerminalWindow> OpenTerminals()
+        {
+            var terminals = new List<UnityTerminalWindow>();
+            foreach (UnityTerminalWindow window in Resources.FindObjectsOfTypeAll<UnityTerminalWindow>())
+                if (window != null && window.GetType() == typeof(UnityTerminalWindow)) terminals.Add(window);
+            terminals.Sort((a, b) => a.tabNumber.CompareTo(b.tabNumber));
+            return terminals;
+        }
+
+        // Tab number for the title; kept across script reloads. The smallest number no other terminal uses.
+        [SerializeField] private int tabNumber;
+        [NonSerialized] private double lastFocusTime;
+
+        private void OnFocus() { lastFocusTime = EditorApplication.timeSinceStartup; }
+
+        private void AssignTabTitle()
+        {
+            if (GetType() != typeof(UnityTerminalWindow)) return;
+            var used = new HashSet<int>();
+            foreach (UnityTerminalWindow other in OpenTerminals()) if (other != this) used.Add(other.tabNumber);
+            if (tabNumber < 1 || used.Contains(tabNumber)) { tabNumber = 1; while (used.Contains(tabNumber)) tabNumber++; }
+            GUIContent icon = EditorGUIUtility.IconContent("UnityEditor.ConsoleWindow");
+            titleContent = new GUIContent(tabNumber == 1 ? "Terminal" : "Terminal (" + tabNumber + ")", icon != null ? icon.image : null);
         }
 
         [NonSerialized] private HostedShellSession session;
@@ -94,7 +167,10 @@ namespace UnityTerminal
             measuredVersion = -1;
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.quitting += KillShellProcess;
+            AssignTabTitle();
             shellType = EditorPrefs.GetString("UnityTerminal_ShellType", "");
+            // A new tab uses the shell of the terminal it was opened from (it always starts in the project folder).
+            if (!string.IsNullOrEmpty(newTabShell)) shellType = newTabShell;
             if (!ShellCatalog.IsKnownShell(shellType)) shellType = "";
             fontSize = Mathf.Clamp(EditorPrefs.GetInt("UnityTerminal_FontSize", 12), 10, 24);
             autoScroll = EditorPrefs.GetBool("UnityTerminal_AutoScroll", true);
@@ -707,6 +783,10 @@ namespace UnityTerminal
             }
             EditorGUI.EndDisabledGroup();
 
+            // Collapsed (narrow window): the new-tab command is in the View menu instead.
+            if (layout.CollapseSettings == false && GUILayout.Button(NewTabContent, EditorStyles.toolbarButton, GUILayout.Width(TerminalToolbarLayout.NewTabWidth)))
+                EditorApplication.delayCall += () => OpenNewTab(this); // a new window must not open inside this OnGUI
+
             EditorGUILayout.EndHorizontal();
         }
 
@@ -721,21 +801,31 @@ namespace UnityTerminal
                 int menuSize = size;
                 menu.AddItem(new GUIContent("Font Size/" + menuSize), fontSize == menuSize, () => SetFontSize(menuSize));
             }
+            menu.AddSeparator("");
+            menu.AddItem(new GUIContent("New Tab"), false, () => OpenNewTab(this)); // the "+" button of the full toolbar
             menu.DropDown(anchor);
         }
 
+        // Font size and AutoScroll are shared by all terminal tabs: a change applies to every open one.
         private void SetFontSize(int size)
         {
-            fontSize = Mathf.Clamp(size, 10, 24);
-            EditorPrefs.SetInt("UnityTerminal_FontSize", fontSize);
-            Repaint();
+            int value = Mathf.Clamp(size, 10, 24);
+            EditorPrefs.SetInt("UnityTerminal_FontSize", value);
+            foreach (UnityTerminalWindow terminal in SharedSettingsTargets()) { terminal.fontSize = value; terminal.Repaint(); }
         }
 
         private void SetAutoScroll(bool enabled)
         {
-            autoScroll = enabled;
-            EditorPrefs.SetBool("UnityTerminal_AutoScroll", autoScroll);
-            Repaint();
+            EditorPrefs.SetBool("UnityTerminal_AutoScroll", enabled);
+            foreach (UnityTerminalWindow terminal in SharedSettingsTargets()) { terminal.autoScroll = enabled; terminal.Repaint(); }
+        }
+
+        // This window (also a test window derived from it) and every real terminal tab.
+        private List<UnityTerminalWindow> SharedSettingsTargets()
+        {
+            List<UnityTerminalWindow> targets = OpenTerminals();
+            if (!targets.Contains(this)) targets.Add(this);
+            return targets;
         }
 
         private void DrawOutputLog()
