@@ -847,15 +847,16 @@ namespace UnityTerminal
                 measuredFontSize = fontSize;
             }
             float height = Mathf.Max(measuredHeight, viewRect.height - 10);
-            // Ctrl+click on an http(s) URL opens it.
+            // Ctrl+click on an http(s) URL opens it. The URL is looked up before the label and the click is used,
+            // so the label keeps its selection and focus.
             Event press = Event.current;
             bool linkClick = pressInView && press.type == EventType.MouseDown && press.button == 0 && (press.control || press.command) && !press.shift && !press.alt;
             Vector2 pressPoint = press.mousePosition;
             // As EditorGUILayout.SelectableLabel, with the rectangle kept: once the label uses the press,
             // GUILayoutUtility.GetLastRect returns a dummy one.
             Rect labelRect = EditorGUILayout.GetControlRect(false, height, terminalStyle, GUILayout.Width(width), GUILayout.Height(height));
+            if (linkClick && OpenUrlAt(terminalStyle, labelRect, text, pressPoint)) press.Use();
             EditorGUI.SelectableLabel(labelRect, text, terminalStyle);
-            if (linkClick) OpenUrlAt(terminalStyle, labelRect, text, pressPoint);
             if (scrollToBottomPending)
             {
                 scrollPosition.y = height;
@@ -873,22 +874,33 @@ namespace UnityTerminal
 
         // IMGUI's caret geometry for rich text indexes the displayed text, without its tags (a literal '<' in
         // <noparse> counts once), so the URL is looked up in that text.
-        private static void OpenUrlAt(GUIStyle style, Rect rect, string text, Vector2 point)
+        private static bool OpenUrlAt(GUIStyle style, Rect rect, string text, Vector2 point)
         {
             var content = new GUIContent(text);
             string shown = RichToPlain(text);
-            int caret = Mathf.Clamp(style.GetCursorStringIndex(rect, content, point), 0, shown.Length);
-            // A caret sits between characters: the character is on the side of it the point is on.
-            int index = caret > 0 && point.x < style.GetCursorPixelPosition(rect, content, caret).x ? caret - 1 : caret;
-            // The lookup gives the nearest caret for any point; only a point on the character itself counts (not
-            // the empty space around the text, past a line's end, or outside the label).
-            if (!rect.Contains(point) || index >= shown.Length || shown[index] == '\n') return;
+            if (!rect.Contains(point) || shown.Length == 0) return false;
+            // The last character that starts at or before the point in reading order. GUIStyle.GetCursorStringIndex
+            // is not used: after its first call it maps the same point to wrong characters (seen in Unity 6000.3).
+            float lineHeight = style.lineHeight;
+            int low = 0, high = shown.Length - 1, index = -1;
+            while (low <= high)
+            {
+                int middle = (low + high) / 2;
+                Vector2 at = style.GetCursorPixelPosition(rect, content, middle);
+                bool before = at.y + lineHeight <= point.y || (at.y <= point.y && at.x <= point.x);
+                if (before) { index = middle; low = middle + 1; } else high = middle - 1;
+            }
+            // Only a point on the character itself counts (not the empty space around the text, past a line's
+            // end, or outside the label).
+            if (index < 0 || shown[index] == '\n') return false;
             Vector2 left = style.GetCursorPixelPosition(rect, content, index), next = style.GetCursorPixelPosition(rect, content, index + 1);
             float right = Mathf.Approximately(next.y, left.y) ? next.x : left.x + style.CalcSize(new GUIContent("M")).x - style.padding.horizontal;
-            if (point.y < left.y || point.y >= left.y + style.lineHeight || point.x < left.x - 1 || point.x > right + 1) return;
+            if (point.y < left.y || point.y >= left.y + style.lineHeight || point.x < left.x - 1 || point.x > right + 1) return false;
             int start, length;
             string url = TerminalInput.FindUrl(shown, index, out start, out length);
-            if (url != null) InteractiveTerminalView.OpenUrl(url);
+            if (url == null) return false;
+            InteractiveTerminalView.OpenUrl(url);
+            return true;
         }
 
         // TerminalBuffer.GetRichText's text as displayed: without its tags. Every literal '<' there is inside

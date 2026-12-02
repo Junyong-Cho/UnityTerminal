@@ -7,7 +7,7 @@ using UnityEngine;
 
 // Optional: copy to Assets/Editor, create Temp/RunTerminalLinkProbe, Assets > Refresh.
 // Ctrl+click on a URL in the primary shell's output: the real TerminalBuffer rich text in a selectable label
-// styled as UnityTerminalWindow's, sent real IMGUI mouse events, with the window's own OpenUrlAtCaret.
+// styled as UnityTerminalWindow's, sent real IMGUI mouse events, with the window's own OpenUrlAt, in a scroll view above an input field as in the window.
 // Opening is replaced to record the URL. Writes Temp/TerminalLinkProbe.result.txt.
 internal sealed class TerminalLinkProbe : EditorWindow
 {
@@ -20,6 +20,8 @@ internal sealed class TerminalLinkProbe : EditorWindow
     private Rect labelRect;
     private object originalOpenUrl;
     private int stage, failures;
+    private string input = "";
+    private Vector2 scroll;
     private double next;
 
     [InitializeOnLoadMethod]
@@ -67,12 +69,16 @@ internal sealed class TerminalLinkProbe : EditorWindow
         // As UnityTerminalWindow.DrawOutputLog.
         Event press = Event.current;
         bool linkClick = press.type == EventType.MouseDown && press.button == 0 && (press.control || press.command) && !press.shift && !press.alt;
-        Vector2 pressPoint = press.mousePosition;
-        Rect rect = EditorGUILayout.GetControlRect(false, 200, style, GUILayout.Width(position.width - 20), GUILayout.Height(200));
+        scroll = EditorGUILayout.BeginScrollView(scroll, GUILayout.Height(210));
+        Vector2 pressPoint = Event.current.mousePosition;
+        Rect rect = EditorGUILayout.GetControlRect(false, 200, style, GUILayout.Width(position.width - 40), GUILayout.Height(200));
+        if (linkClick && (bool)WindowType.GetMethod("OpenUrlAt", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { style, rect, rich, pressPoint }))
+            press.Use();
         EditorGUI.SelectableLabel(rect, rich, style);
+        EditorGUILayout.EndScrollView();
         if (Event.current.type == EventType.Repaint) labelRect = rect;
-        if (linkClick)
-            WindowType.GetMethod("OpenUrlAt", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { style, rect, rich, pressPoint });
+        // As the window's input line below the output.
+        input = EditorGUILayout.TextField(input);
     }
 
     // Window point over a character of the displayed text (rich text without tags, which Unity's caret geometry
@@ -149,6 +155,14 @@ internal sealed class TerminalLinkProbe : EditorWindow
                     Check("last-line URL: Ctrl+click in the empty space above it opens nothing", "");
                     Click(new Vector2(labelRect.xMax - 10, url.y), EventModifiers.Control);
                     Check("last-line URL: Ctrl+click past its end opens nothing", "");
+                    // The browser takes focus when the URL opens, and the release of that click may never reach
+                    // Unity: the label keeps the click (hotControl) it took on the press.
+                    SendEvent(new Event { type = EventType.MouseDown, mousePosition = url, button = 0, clickCount = 1, modifiers = EventModifiers.Control });
+                    Check("Ctrl+click whose release is lost opens it", "https://example.net/x|");
+                    Click(url, EventModifiers.Control);
+                    Check("Ctrl+click again after a click whose release was lost opens it", "https://example.net/x|");
+                    Click(url, EventModifiers.Control);
+                    Check("and once more", "https://example.net/x|");
                 }
                 return;
             default:

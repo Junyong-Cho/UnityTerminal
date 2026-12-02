@@ -91,6 +91,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./Packages/com.catch.unityte
 
 일반 셸 출력의 링크 검사는 `Tests~/TerminalLinkProbe.cs`를 `Assets/Editor`에 복사하고 `Temp/RunTerminalLinkProbe` 파일을 만든 뒤 **Assets → Refresh**를 실행합니다. 실제 버퍼의 서식 텍스트를 터미널과 같은 선택 가능 라벨에 그리고 IMGUI 마우스 이벤트로 Ctrl+클릭해, 색·굵게 서식이나 꺾쇠가 앞에 있는 주소도 클릭한 주소가 열리는지, 주소 밖 빈 곳이나 줄 끝 너머를 누르면 열리지 않는지 검사합니다. 브라우저는 열지 않고 열린 주소만 기록하며 결과는 `Temp/TerminalLinkProbe.result.txt`에 저장합니다. 검사 후 복사한 스크립트를 삭제합니다.
 
+실제 터미널 창의 링크 검사는 `Tests~/TerminalOutputLinkProbe.cs`를 같은 방법으로 복사하고 `Temp/RunTerminalOutputLinkProbe` 파일을 만든 뒤 **Assets → Refresh**를 실행합니다. 셸 없이 실제 `UnityTerminalWindow`를 띄워 출력에 주소를 넣고 같은 주소를 연속으로 Ctrl+클릭해, 두 번째 이후 클릭과 일반 클릭 뒤의 클릭에서도 열리는지 검사합니다. 결과는 `Temp/TerminalOutputLinkProbe.result.txt`에 저장합니다.
+
 대화형 화면과 Windows ConPTY 검사는 다음 명령으로 실행합니다. `-SkipNativeTests`는 화면·키 인코딩만 검사하며, `-CodexSmokeTest`는 설치된 Codex의 시작 화면까지 확인합니다. 모델에 작업 요청을 보내거나 로그인·프로젝트 신뢰 승인을 대신 진행하지 않습니다.
 
 ```powershell
