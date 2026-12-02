@@ -21,6 +21,7 @@ namespace UnityTerminal.Tests
             Check("scroll region, editing, resize and bounded history", Scrolling);
             Check("terminal queries and extended colors", QueriesAndColors);
             Check("prefixed CSI m is not SGR and erased cells are not underlined", PrefixedSgrAndErase);
+            Check("prefixed CSI s / CSI u do not save or restore the cursor", PrefixedSaveRestoreCursor);
             Check("keyboard encoding, paste and Codex command detection", Keyboard);
             Check("WSL prompts use ConPTY while commands and management stay in PowerShell", WslCommands);
             if (native)
@@ -113,6 +114,22 @@ namespace UnityTerminal.Tests
             var background = new TerminalScreen(20, 3);
             background.Feed("\x1b[4;44m\x1b[K");
             Assert(background.GetLine(0)[5].Style.Background == TerminalScreen.Palette(4), "Erase lost the current background color");
+        }
+
+        // Claude Code pops the kitty keyboard mode with CSI < u at the end of a turn. Read as a cursor restore it
+        // moved the cursor to the top left, and the next typed text was drawn on the first row.
+        private static void PrefixedSaveRestoreCursor()
+        {
+            foreach (string sequence in new[] { "\x1b[<u", "\x1b[<1u", "\x1b[>1u", "\x1b[=1;1u" })
+            {
+                var screen = new TerminalScreen(20, 5);
+                screen.Feed("\x1b[4;3H" + sequence + "ab");
+                Assert(screen.CursorX == 4 && screen.CursorY == 3 && screen.GetLine(3)[2].Text == "a",
+                    "Prefixed CSI u moved the cursor: " + sequence.Replace("\x1b", "ESC"));
+            }
+            var restore = new TerminalScreen(20, 5);
+            restore.Feed("\x1b[2;5H\x1b[s\x1b[4;1H\x1b[?1049s\x1b[u");
+            Assert(restore.CursorX == 4 && restore.CursorY == 1, "CSI s / CSI u no longer save and restore the cursor (or CSI ? s saved it)");
         }
 
         private static void QueriesAndColors()

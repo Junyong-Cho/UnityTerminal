@@ -291,8 +291,15 @@ namespace UnityTerminal
                 // Only an unprefixed CSI m is SGR. Prefixed forms are other controls: CSI > 4 ; 2 m sets
                 // xterm modifyOtherKeys and CSI ? 4 m queries it; reading them as SGR turned on underline.
                 case 'm': if (raw.Length == 0 || "?><=".IndexOf(raw[0]) < 0) ApplyStyle(p); break;
-                case 's': SaveCursor(); break;
-                case 'u': if (dec) Respond("\x1b[?0u"); else if (!secondary) RestoreCursor(); break;
+                // Only unprefixed CSI s / CSI u save and restore the cursor. Prefixed forms are other controls:
+                // CSI ? Pm s saves DEC modes, and kitty keyboard CSI > n u / CSI < u / CSI = n u push, pop and set
+                // its flags. Claude pops with CSI < u; read as a restore it moved the cursor to the top left, so
+                // typed text was drawn on the first row instead of the input line.
+                case 's': if (raw.Length == 0 || "?><=".IndexOf(raw[0]) < 0) SaveCursor(); break;
+                case 'u':
+                    if (dec) Respond("\x1b[?0u");
+                    else if (raw.Length == 0 || "><=".IndexOf(raw[0]) < 0) RestoreCursor();
+                    break;
                 case 'r':
                     int top = Clamp(n - 1, 0, Rows - 1), bottom = Clamp((p.Length > 1 && p[1] > 0 ? p[1] : Rows) - 1, 0, Rows - 1);
                     if (top < bottom) { page.Top = top; page.Bottom = bottom; page.X = 0; page.Y = originMode ? top : 0; }
