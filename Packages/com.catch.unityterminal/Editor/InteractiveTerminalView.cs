@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEditor;
@@ -297,6 +298,17 @@ namespace UnityTerminal
                     x += count;
                 }
             }
+            if (linkHover)
+            {
+                // Recomputed on each repaint: the output under a still mouse may have changed or scrolled.
+                UpdateLinkHover(linkMouse, true);
+                foreach (Vector2Int at in linkCells)
+                {
+                    var cellArea = new Rect(4 + at.x * cellWidth, 2 + at.y * cellHeight, cellWidth, cellHeight);
+                    EditorGUI.DrawRect(new Rect(cellArea.x, cellArea.yMax - 2, cellArea.width, 1), Rgb(0x4fc1ff));
+                    EditorGUIUtility.AddCursorRect(cellArea, MouseCursor.Link);
+                }
+            }
             bool blinkingCursor = screen.CursorShape == 0 || screen.CursorShape == 1 || screen.CursorShape == 3 || screen.CursorShape == 5;
             if (!HasSelection && scrollBack == 0 && screen.CursorVisible && windowFocused && GUIUtility.keyboardControl == control &&
                 Input.compositionString.Length == 0 && (!blinkingCursor || (int)(EditorApplication.timeSinceStartup * 2) % 2 == 0))
@@ -407,6 +419,12 @@ namespace UnityTerminal
             Event e = Event.current;
             // The IME TextField may consume mouse events before this handler runs.
             Event mouse = inputEvent ?? e;
+            // Link underline: follows the mouse while Ctrl is held (the window sends MouseMove events), and Ctrl
+            // pressed or released over a URL without moving.
+            if (e.type == EventType.MouseMove) return UpdateLinkHover(e.mousePosition, e.control || e.command);
+            if ((e.type == EventType.KeyDown || e.type == EventType.KeyUp) && IsControlKey(e.keyCode) && UpdateLinkHover(linkMouse, e.type == EventType.KeyDown))
+                return true;
+            if (linkHover && !(e.control || e.command) && e.type != EventType.Repaint && e.type != EventType.Layout) UpdateLinkHover(linkMouse, false);
             if (mouse.type == EventType.MouseDown && bounds.Contains(mouse.mousePosition))
             {
                 // Focus by name: the saved ID may be stale after the controls before the view changed.
@@ -414,6 +432,12 @@ namespace UnityTerminal
                 GUI.FocusControl("InteractiveTerminal");
                 if (GUI.GetNameOfFocusedControl() == "InteractiveTerminal") control = GUIUtility.keyboardControl;
                 EndForwardedGesture(true); // a gesture whose release never arrived (focus lost, other window)
+                string url = mouse.button == 0 && (mouse.control || mouse.command) && !mouse.shift && !mouse.alt ? UrlAt(CellAt(mouse.mousePosition), null) : null;
+                if (url != null)
+                {
+                    OpenUrl(url);
+                    e.Use(); return true;
+                }
                 if (ForwardsMouse(mouse))
                 {
                     // Unity buttons 0 left, 1 right, 2 middle -> xterm 0, 2, 1. The right button goes to the app too:
@@ -848,6 +872,82 @@ namespace UnityTerminal
             wheelRemainder -= steps;
             int cell = CellAt(e.mousePosition);
             for (int i = Math.Min(Math.Abs(steps), 10); i > 0; i--) SendMouse(steps < 0 ? 64 : 65, false, false, e, cell, screen.SgrMouse);
+        }
+
+        // Links: Ctrl+click on an http(s) URL in the output opens it (Cmd on macOS), as in other terminals; a
+        // plain click keeps moving the cursor, selecting, or going to an app that takes the mouse. With Ctrl held
+        // the URL under the mouse is underlined and shows the link cursor. A long URL the app wrapped onto the
+        // next rows is one link: a row whose text reaches its last two columns continues at the first non-blank
+        // cell of the next row (apps indent the continuation a little).
+        internal static Action<string> OpenUrl = url => Application.OpenURL(url);
+        private const int UrlRowReach = 8;
+        private readonly List<Vector2Int> linkCells = new List<Vector2Int>();
+        private Vector2 linkMouse;
+        private bool linkHover;
+
+        private string UrlAt(int cell, List<Vector2Int> cells)
+        {
+            int x = cell % screen.Columns, y = cell / screen.Columns;
+            int first = y, last = y;
+            while (first > 0 && y - first < UrlRowReach && RowContinues(first - 1)) first--;
+            while (last < screen.Rows - 1 && last - y < UrlRowReach && RowContinues(last)) last++;
+            var text = new StringBuilder();
+            var at = new List<Vector2Int>();
+            int target = -1;
+            for (int row = first; row <= last; row++)
+            {
+                ScreenCell[] line = SelectionLine(row);
+                int from = row == first ? 0 : FirstText(line), to = row == last ? Math.Min(screen.Columns, line.Length) : LastText(line) + 1;
+                for (int column = Math.Max(0, from); column < to; column++)
+                {
+                    if (line[column].Width == 0) continue;
+                    string glyph = string.IsNullOrEmpty(line[column].Text) ? " " : line[column].Text;
+                    int span = Math.Max(1, line[column].Width);
+                    if (row == y && x >= column && x < column + span) target = text.Length;
+                    foreach (char c in glyph) { text.Append(c); at.Add(new Vector2Int(column, row)); }
+                }
+            }
+            int start = 0, length = 0;
+            string url = target < 0 ? null : TerminalInput.FindUrl(text.ToString(), target, out start, out length);
+            if (url == null) return null;
+            if (cells != null) for (int i = start; i < start + length; i++) if (i == start || at[i] != at[i - 1]) cells.Add(at[i]);
+            return url;
+        }
+
+        private bool RowContinues(int row)
+        {
+            ScreenCell[] line = SelectionLine(row), next = SelectionLine(row + 1);
+            int end = LastText(line), begin = FirstText(next);
+            return end >= screen.Columns - 2 && begin >= 0 && begin <= 4;
+        }
+
+        private static int FirstText(ScreenCell[] line)
+        {
+            for (int x = 0; x < line.Length; x++) if (line[x].Width != 0 && !TerminalInput.Blank(line[x].Text)) return x;
+            return -1;
+        }
+
+        private static int LastText(ScreenCell[] line)
+        {
+            for (int x = line.Length - 1; x >= 0; x--) if (line[x].Width != 0 && !TerminalInput.Blank(line[x].Text)) return x;
+            return -1;
+        }
+
+        private static bool IsControlKey(KeyCode key)
+        {
+            return key == KeyCode.LeftControl || key == KeyCode.RightControl || key == KeyCode.LeftCommand || key == KeyCode.RightCommand;
+        }
+
+        // Tracks the URL under the mouse while Ctrl is held; true when what is underlined changed.
+        private bool UpdateLinkHover(Vector2 mouse, bool held)
+        {
+            linkMouse = mouse;
+            int before = linkCells.Count;
+            Vector2Int firstBefore = before > 0 ? linkCells[0] : default(Vector2Int);
+            linkCells.Clear();
+            linkHover = held && bounds.Contains(mouse) && UrlAt(CellAt(mouse), linkCells) != null;
+            if (!linkHover) linkCells.Clear();
+            return linkCells.Count != before || (before > 0 && linkCells[0] != firstBefore);
         }
 
         private int CellAt(Vector2 mouse)

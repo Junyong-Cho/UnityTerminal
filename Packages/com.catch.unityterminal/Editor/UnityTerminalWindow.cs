@@ -165,6 +165,7 @@ namespace UnityTerminal
         private void OnEnable()
         {
             measuredVersion = -1;
+            wantsMouseMove = true; // link underline while Ctrl is held over a URL (InteractiveTerminalView)
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.quitting += KillShellProcess;
             AssignTabTitle();
@@ -832,6 +833,9 @@ namespace UnityTerminal
         {
             Rect viewRect = EditorGUILayout.BeginVertical(GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
             EditorGUI.DrawRect(viewRect, new Color(0.118f, 0.118f, 0.118f));
+            // A link click must be in the visible output (window coordinates, before the scroll view's own): the
+            // label also has text scrolled out of view, under the input line for example.
+            bool pressInView = viewRect.Contains(Event.current.mousePosition);
             scrollPosition = EditorGUILayout.BeginScrollView(scrollPosition, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
             string text = buffer.GetRichText();
             float width = Mathf.Max(1, position.width - 25);
@@ -843,7 +847,15 @@ namespace UnityTerminal
                 measuredFontSize = fontSize;
             }
             float height = Mathf.Max(measuredHeight, viewRect.height - 10);
-            EditorGUILayout.SelectableLabel(text, terminalStyle, GUILayout.Width(width), GUILayout.Height(height));
+            // Ctrl+click on an http(s) URL opens it.
+            Event press = Event.current;
+            bool linkClick = pressInView && press.type == EventType.MouseDown && press.button == 0 && (press.control || press.command) && !press.shift && !press.alt;
+            Vector2 pressPoint = press.mousePosition;
+            // As EditorGUILayout.SelectableLabel, with the rectangle kept: once the label uses the press,
+            // GUILayoutUtility.GetLastRect returns a dummy one.
+            Rect labelRect = EditorGUILayout.GetControlRect(false, height, terminalStyle, GUILayout.Width(width), GUILayout.Height(height));
+            EditorGUI.SelectableLabel(labelRect, text, terminalStyle);
+            if (linkClick) OpenUrlAt(terminalStyle, labelRect, text, pressPoint);
             if (scrollToBottomPending)
             {
                 scrollPosition.y = height;
@@ -857,6 +869,51 @@ namespace UnityTerminal
                 Repaint();
             }
             EditorGUILayout.EndVertical();
+        }
+
+        // IMGUI's caret geometry for rich text indexes the displayed text, without its tags (a literal '<' in
+        // <noparse> counts once), so the URL is looked up in that text.
+        private static void OpenUrlAt(GUIStyle style, Rect rect, string text, Vector2 point)
+        {
+            var content = new GUIContent(text);
+            string shown = RichToPlain(text);
+            int caret = Mathf.Clamp(style.GetCursorStringIndex(rect, content, point), 0, shown.Length);
+            // A caret sits between characters: the character is on the side of it the point is on.
+            int index = caret > 0 && point.x < style.GetCursorPixelPosition(rect, content, caret).x ? caret - 1 : caret;
+            // The lookup gives the nearest caret for any point; only a point on the character itself counts (not
+            // the empty space around the text, past a line's end, or outside the label).
+            if (!rect.Contains(point) || index >= shown.Length || shown[index] == '\n') return;
+            Vector2 left = style.GetCursorPixelPosition(rect, content, index), next = style.GetCursorPixelPosition(rect, content, index + 1);
+            float right = Mathf.Approximately(next.y, left.y) ? next.x : left.x + style.CalcSize(new GUIContent("M")).x - style.padding.horizontal;
+            if (point.y < left.y || point.y >= left.y + style.lineHeight || point.x < left.x - 1 || point.x > right + 1) return;
+            int start, length;
+            string url = TerminalInput.FindUrl(shown, index, out start, out length);
+            if (url != null) InteractiveTerminalView.OpenUrl(url);
+        }
+
+        // TerminalBuffer.GetRichText's text as displayed: without its tags. Every literal '<' there is inside
+        // <noparse>, so any other '<' starts a tag.
+        internal static string RichToPlain(string rich)
+        {
+            const string Open = "<noparse>", Close = "</noparse>";
+            var plain = new StringBuilder(rich.Length);
+            for (int i = 0; i < rich.Length; )
+            {
+                if (string.CompareOrdinal(rich, i, Open, 0, Open.Length) == 0)
+                {
+                    int close = rich.IndexOf(Close, i + Open.Length, StringComparison.Ordinal);
+                    if (close < 0) close = rich.Length;
+                    plain.Append(rich, i + Open.Length, close - i - Open.Length);
+                    i = Math.Min(rich.Length, close + Close.Length);
+                }
+                else if (rich[i] == '<')
+                {
+                    int end = rich.IndexOf('>', i);
+                    i = end < 0 ? rich.Length : end + 1;
+                }
+                else plain.Append(rich[i++]);
+            }
+            return plain.ToString();
         }
 
         private void DrawInputLine()

@@ -27,6 +27,24 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
     private object view, screen;
     private Type viewType;
     private readonly StringBuilder sent = new StringBuilder();
+    private readonly StringBuilder opened = new StringBuilder();
+    private object originalOpenUrl;
+    private string wrappedUrl;
+
+    private void CheckOpened(string name, string expected)
+    {
+        bool ok = opened.ToString() == expected;
+        if (!ok) failures++;
+        log.AppendLine((ok ? "PASS: " : "FAIL: ") + name + " opened=[" + opened + "] expected=[" + expected + "]");
+        opened.Length = 0;
+    }
+
+    private void CheckLinkCells(string name, int expected)
+    {
+        int count = ((System.Collections.ICollection)viewType.GetField("linkCells", Private).GetValue(view)).Count;
+        if (count != expected) failures++;
+        log.AppendLine((count == expected ? "PASS: " : "FAIL: ") + name + " cells=" + count + " expected=" + expected);
+    }
     private readonly StringBuilder log = new StringBuilder();
     private int stage, failures, releasedScroll;
     private bool buttonHeld = true;
@@ -57,6 +75,7 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
         // Synthetic events: the button reads as held until a case lets it go (a release that never arrived).
         viewType.GetField("ButtonHeld", Private).SetValue(view, (Func<int, bool>)(button => buttonHeld));
         font = Font.CreateDynamicFontFromOSFont("Consolas", 12);
+        wantsMouseMove = true; // as UnityTerminalWindow: MouseMove drives the Ctrl + hover link underline
         next = EditorApplication.timeSinceStartup + 0.5;
         EditorApplication.update += Tick;
     }
@@ -355,7 +374,48 @@ internal sealed class TerminalClickRegressionProbe : EditorWindow
                     Mouse(EventType.MouseUp, Cell(3, 2)); buttonHeld = true;
                     Check("its own MouseUp then releases it once", "\x1b[<0;4;3m");
                     Feed("\x1b[?1003l\x1b[?1006l\x1b[?1049l"); Repaint(); return;
+                // Links: Ctrl+click opens the URL under the mouse (OpenUrl is replaced to record it).
+                case 83:
+                    {
+                        var field = viewType.GetField("OpenUrl", BindingFlags.Static | BindingFlags.NonPublic);
+                        originalOpenUrl = field.GetValue(null);
+                        field.SetValue(null, (Action<string>)(url => opened.Append(url).Append('|')));
+                        int columns = (int)screen.GetType().GetProperty("Columns").GetValue(screen);
+                        // A URL the app wrapped at the last column, its continuation indented by two cells.
+                        wrappedUrl = "https://example.com/" + new string('w', columns + 4);
+                        Feed("\x1b[2J\x1b[Hsee https://example.com/docs, then ask\r\n\r\n  " + wrappedUrl.Substring(0, columns - 2) +
+                            "\r\n  " + wrappedUrl.Substring(columns - 2) + " next");
+                        sent.Length = 0; Repaint(); return;
+                    }
+                case 84:
+                    Mouse(EventType.MouseDown, Cell(6, 0), 1, EventModifiers.Control); Mouse(EventType.MouseUp, Cell(6, 0), 1, EventModifiers.Control);
+                    CheckOpened("Ctrl+click opens the URL without its trailing comma", "https://example.com/docs|");
+                    Check("Ctrl+click on a URL sends nothing to the app", "");
+                    Mouse(EventType.MouseDown, Cell(6, 0)); Mouse(EventType.MouseUp, Cell(6, 0)); sent.Length = 0;
+                    CheckOpened("a plain click does not open it", "");
+                    Mouse(EventType.MouseDown, Cell(1, 0), 1, EventModifiers.Control); Mouse(EventType.MouseUp, Cell(1, 0), 1, EventModifiers.Control); sent.Length = 0;
+                    CheckOpened("Ctrl+click on other text opens nothing", "");
+                    Mouse(EventType.MouseDown, Cell(5, 3), 1, EventModifiers.Control); Mouse(EventType.MouseUp, Cell(5, 3), 1, EventModifiers.Control);
+                    CheckOpened("Ctrl+click on the wrapped part opens the whole URL", wrappedUrl + "|");
+                    Mouse(EventType.MouseDown, Cell(4, 2), 1, EventModifiers.Control); Mouse(EventType.MouseUp, Cell(4, 2), 1, EventModifiers.Control);
+                    CheckOpened("Ctrl+click on the first part opens the whole URL", wrappedUrl + "|");
+                    sent.Length = 0;
+                    SendEvent(new Event { type = EventType.MouseMove, mousePosition = Cell(8, 0), modifiers = EventModifiers.Control });
+                    CheckLinkCells("Ctrl + hover underlines the URL's cells", "https://example.com/docs".Length);
+                    SendEvent(new Event { type = EventType.MouseMove, mousePosition = Cell(8, 0) });
+                    CheckLinkCells("without Ctrl nothing is underlined", 0);
+                    return;
+                case 85: Feed("\x1b[2J\x1b[H\x1b[?1049h\x1b[?1003;1006hcodex https://openai.com/x\r\n> input"); sent.Length = 0; Repaint(); return;
+                case 86:
+                    Mouse(EventType.MouseDown, Cell(8, 0), 1, EventModifiers.Control); Mouse(EventType.MouseUp, Cell(8, 0), 1, EventModifiers.Control);
+                    CheckOpened("in an app that takes the mouse, Ctrl+click on a URL opens it", "https://openai.com/x|");
+                    Check("... and is not sent to the app", "");
+                    Mouse(EventType.MouseDown, Cell(8, 0)); Mouse(EventType.MouseUp, Cell(8, 0));
+                    Check("a plain click there still goes to the app", "\x1b[<0;9;1M\x1b[<0;9;1m");
+                    CheckOpened("... without opening", "");
+                    Feed("\x1b[?1003l\x1b[?1006l\x1b[?1049l"); Repaint(); return;
                 default:
+                    if (originalOpenUrl != null) viewType.GetField("OpenUrl", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, originalOpenUrl);
                     log.AppendLine(failures == 0 ? "RESULT: PASS" : "RESULT: FAIL (" + failures + ")");
                     File.WriteAllText(ResultPath, log.ToString());
                     Close();

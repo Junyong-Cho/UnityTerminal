@@ -146,6 +146,41 @@ namespace UnityTerminal.Tests
             Equal("\x1b[M" + (char)32 + (char)36 + (char)35, TerminalInput.EncodeMouse(0, false, false, false, false, false, 3, 2, false));
             Equal("\x1b[M" + (char)35 + (char)36 + (char)35, TerminalInput.EncodeMouse(0, true, false, false, false, false, 3, 2, false));   // legacy release = 3
             Equal("\x1b[M" + (char)32 + (char)255 + (char)33, TerminalInput.EncodeMouse(0, false, false, false, false, false, 400, 0, false)); // clamped
+
+            // URLs for Ctrl+click: the URL covering an index, without sentence punctuation or unmatched brackets.
+            Equal("https://example.com/a?b=1#c", Url("see https://example.com/a?b=1#c.", 10));
+            Equal("https://example.com/a?b=1#c", Url("see https://example.com/a?b=1#c.", 4));       // on the scheme
+            Equal("<none>", Url("see https://example.com/a.", 25));                                  // the trailing dot
+            Equal("<none>", Url("see https://example.com/a.", 2));                                   // before it
+            Equal("https://en.wikipedia.org/wiki/Foo_(bar)", Url("(https://en.wikipedia.org/wiki/Foo_(bar))", 10));
+            Equal("https://a.com/x", Url("[link](https://a.com/x)", 10));
+            Equal("http://localhost:8080/p", Url("\"http://localhost:8080/p\",", 5));
+            Equal("https://b.com", Url("https://a.com,https://b.com", 20));                         // touching URLs
+            Equal("https://a.com", Url("https://a.com,https://b.com", 3));
+            Equal("https://x.io/y", Url("<color=#4fc1ff>https://x.io/y</color>", 20));               // rich text tags end it
+            Equal("https://x.io/y", Url("│https://x.io/y│", 5));                                     // TUI frame
+            Equal("<none>", Url("ftp://x.io/y", 3));
+            Equal("<none>", Url("https://", 3));
+            Equal("<none>", Url("plain text", 3));
+            Equal("https://한글.kr/경로", Url("https://한글.kr/경로 끝", 9));
+            // A scheme inside a URL (redirect target, path) stays part of it wherever the click is.
+            const string redirect = "https://example.com/redirect?target=https://other.example/path&mode=1";
+            foreach (int at in new[] { 3, redirect.IndexOf("target"), redirect.IndexOf("other"), redirect.Length - 1 })
+                Equal(redirect, Url(redirect + " next", at));
+            const string inPath = "https://example.com/docs/http://localhost:8080/example";
+            Equal(inPath, Url(inPath, 5));
+            Equal(inPath, Url(inPath, inPath.IndexOf("localhost")));
+            Equal("https://x.io/a", Url("--url=https://x.io/a", 10));                                // after a prefix
+            Equal("<none>", Url("--url=https://x.io/a", 2));                                         // on the prefix
+            Equal("https://b.com", Url("https://a.com;https://b.com", 20));                         // ; separates
+        }
+
+        private static string Url(string text, int index)
+        {
+            int start, length;
+            string url = TerminalInput.FindUrl(text, index, out start, out length);
+            if (url != null && text.Substring(start, length) != url) throw new Exception("FindUrl start/length do not match its URL");
+            return url ?? "<none>";
         }
         private static void Keyboard()
         {

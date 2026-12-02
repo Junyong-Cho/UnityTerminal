@@ -427,7 +427,7 @@ namespace UnityTerminal
         }
 
         // Claude Code draws the space after its prompt as a no-break space (U+00A0).
-        private static bool Blank(string text) { return string.IsNullOrEmpty(text) || text == " " || text == " "; }
+        internal static bool Blank(string text) { return string.IsNullOrEmpty(text) || text == " " || text == " "; }
 
         // Column after "❯ " or "› " when the row starts with one (leading spaces allowed), else -1.
         private static int PromptStart(ScreenCell[] cells)
@@ -456,6 +456,59 @@ namespace UnityTerminal
             if (TextEnd(cells, 0) == 0 || PromptStart(cells) >= 0) return false;
             for (int x = 0; x < indent && x < cells.Length; x++) if (!Blank(cells[x].Text)) return false;
             return true;
+        }
+
+        // The http(s) URL in text that covers index, or null; start and length locate it in text. A URL runs
+        // from its scheme to the next blank, quote or angle bracket (rich text tags end it too), without
+        // trailing sentence punctuation or a closing bracket that has no opening one inside it. Another scheme
+        // inside it ("?target=https://...", "/docs/http://...") is part of it; only one right after , ; or |
+        // starts a separate URL ("https://a.com,https://b.com").
+        internal static string FindUrl(string text, int index, out int start, out int length)
+        {
+            start = length = 0;
+            if (string.IsNullOrEmpty(text) || index < 0 || index >= text.Length || !IsUrlChar(text[index])) return null;
+            int tokenStart = index, tokenEnd = index + 1;
+            while (tokenStart > 0 && IsUrlChar(text[tokenStart - 1])) tokenStart--;
+            while (tokenEnd < text.Length && IsUrlChar(text[tokenEnd])) tokenEnd++;
+            // URL starts in the token: its first scheme (after any prefix, e.g. "--url="), then schemes after a separator.
+            int scheme = -1, end = tokenEnd;
+            for (int i = tokenStart; i < tokenEnd; i++)
+            {
+                if (!IsScheme(text, i) || (scheme >= 0 && ",;|".IndexOf(text[i - 1]) < 0)) continue;
+                if (i <= index) scheme = i;
+                else { if (scheme >= 0) end = i; break; }
+            }
+            if (scheme < 0) return null;
+            while (end > scheme)
+            {
+                char last = text[end - 1];
+                if (".,;:!?'\"…".IndexOf(last) >= 0) { end--; continue; }
+                char open = last == ')' ? '(' : last == ']' ? '[' : last == '}' ? '{' : '\0';
+                if (open != '\0' && Count(text, scheme, end, open) < Count(text, scheme, end, last)) { end--; continue; }
+                break;
+            }
+            int schemeLength = text[scheme + 4] == 's' ? 8 : 7;
+            if (end - scheme <= schemeLength || index >= end) return null;
+            start = scheme; length = end - scheme;
+            return text.Substring(start, length);
+        }
+
+        private static bool IsScheme(string text, int i)
+        {
+            return string.CompareOrdinal(text, i, "http://", 0, 7) == 0 || string.CompareOrdinal(text, i, "https://", 0, 8) == 0;
+        }
+
+        private static bool IsUrlChar(char c)
+        {
+            return c > ' ' && c != '<' && c != '>' && c != '"' && c != '`' && c != '\u007f' && c != '　' && !char.IsWhiteSpace(c) &&
+                (c < '─' || c > '▟'); // box drawing and block elements frame text in TUIs
+        }
+
+        private static int Count(string text, int start, int end, char c)
+        {
+            int count = 0;
+            for (int i = start; i < end; i++) if (text[i] == c) count++;
+            return count;
         }
 
         // Word under a double click: a run of glyphs that are not separators, or a run of separators of the
