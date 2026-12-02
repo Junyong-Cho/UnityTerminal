@@ -26,7 +26,7 @@ namespace UnityTerminal.Tests
         private static readonly FieldInfo DrawCallback = typeof(GUIStyle).GetField("onDraw", BindingFlags.Static | BindingFlags.NonPublic);
         private Delegate drawObserver, previousDraw;
         private float renderedTextEnd;
-        private bool sawWideGlyph, sawHiddenInputCursor;
+        private bool sawWideGlyph, sawFocusedReceiver, sawVisibleReceiverCaret, caretChecked;
         private int boldGlyphs;
         private Matrix4x4 expectedMatrix;
 
@@ -79,7 +79,7 @@ namespace UnityTerminal.Tests
                 }
                 previousDraw = (Delegate)DrawCallback.GetValue(null);
                 DrawCallback.SetValue(null, drawObserver);
-                if (Event.current.type == EventType.Repaint) { renderedTextEnd = 0; sawWideGlyph = sawHiddenInputCursor = false; boldGlyphs = 0; }
+                if (Event.current.type == EventType.Repaint) { renderedTextEnd = 0; sawWideGlyph = sawFocusedReceiver = sawVisibleReceiverCaret = false; boldGlyphs = 0; }
                 // Force the native caret into its visible blink phase, so alpha zero below
                 // proves that the input receiver actually suppresses its second cursor.
                 GUI.skin.settings.cursorColor = Color.white;
@@ -127,9 +127,17 @@ namespace UnityTerminal.Tests
             }
             if (style == view.GetType().GetField("compositionStyle", Hidden).GetValue(view) && content.text.Length == 0)
             {
+                // Unity draws a text control's caret only while it has keyboard focus; without focus the color it
+                // passes means nothing. The probe window gets no focus when the editor is in the background
+                // (run from the command line), and then the caret cannot be judged.
                 var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
                 var cursorColor = states.GetType().GetField("cursorColor", flags);
-                if (cursorColor != null) sawHiddenInputCursor |= ((Color)cursorColor.GetValue(states)).a == 0;
+                var focus = states.GetType().GetField("hasKeyboardFocus", flags);
+                if (cursorColor != null && focus != null && (bool)focus.GetValue(states))
+                {
+                    sawFocusedReceiver = true;
+                    if (((Color)cursorColor.GetValue(states)).a != 0) sawVisibleReceiverCaret = true;
+                }
             }
             return previousDraw != null && (bool)previousDraw.DynamicInvoke(style, rect, content, states);
         }
@@ -181,6 +189,9 @@ namespace UnityTerminal.Tests
                     default:
                         VerifyMixedLine();
                         report.AppendLine("PASS: font-size changes and window resizing preserve text/cursor alignment");
+                        if (!caretChecked)
+                            report.AppendLine("SKIP: the IME receiver's extra caret was not judged: the probe window never had keyboard focus " +
+                                "(the editor was in the background). Run it with the editor in front to check it.");
                         Finish("PASS: mixed-language grid, cursor, IME anchor and glyph transform restoration");
                         return;
                 }
@@ -194,9 +205,11 @@ namespace UnityTerminal.Tests
             int columns = (int)screen.GetType().GetProperty("CursorX").GetValue(screen, null);
             float cursorEnd = ((Rect)CallView("GetCursorCellRect")).x;
             Require(sawWideGlyph, "No Hangul draw command was observed");
-            Require(sawHiddenInputCursor, "The IME receiver drew an additional caret");
+            Require(!sawVisibleReceiverCaret, "The IME receiver drew an additional caret");
+            if (sawFocusedReceiver) caretChecked = true;
             Near(renderedTextEnd, cursorEnd, 0.1f, "Actual transformed text end and terminal cursor");
-            report.AppendLine("PASS: size=" + fontSize + ", cells=" + columns + ", drawn end=" + renderedTextEnd + ", cursor=" + cursorEnd + ", extra caret hidden");
+            report.AppendLine("PASS: size=" + fontSize + ", cells=" + columns + ", drawn end=" + renderedTextEnd + ", cursor=" + cursorEnd +
+                (sawFocusedReceiver ? ", extra caret hidden" : ", extra caret not judged (no keyboard focus)"));
         }
         private void VerifyCursorGrid()
         {
