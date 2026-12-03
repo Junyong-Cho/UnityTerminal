@@ -856,7 +856,14 @@ namespace UnityTerminal
             // GUILayoutUtility.GetLastRect returns a dummy one.
             Rect labelRect = EditorGUILayout.GetControlRect(false, height, terminalStyle, GUILayout.Width(width), GUILayout.Height(height));
             if (linkClick && OpenUrlAt(terminalStyle, labelRect, text, pressPoint)) press.Use();
+            TrackLinkHover(press, pressInView, labelRect, text);
             EditorGUI.SelectableLabel(labelRect, text, terminalStyle);
+            if (press.type == EventType.Repaint)
+                foreach (Rect link in linkRects)
+                {
+                    EditorGUI.DrawRect(new Rect(link.x, link.yMax - 2, link.width, 1), new Color(0.31f, 0.757f, 1f));
+                    EditorGUIUtility.AddCursorRect(link, MouseCursor.Link);
+                }
             if (scrollToBottomPending)
             {
                 scrollPosition.y = height;
@@ -876,9 +883,78 @@ namespace UnityTerminal
         // <noparse> counts once), so the URL is looked up in that text.
         private static bool OpenUrlAt(GUIStyle style, Rect rect, string text, Vector2 point)
         {
+            int start, length;
+            string url = UrlAt(style, rect, text, point, out start, out length);
+            if (url == null) return false;
+            InteractiveTerminalView.OpenUrl(url);
+            return true;
+        }
+
+        // Ctrl held over a URL in the output: it is underlined and shows the link cursor, as in the interactive
+        // view. The mouse is followed by MouseMove events (wantsMouseMove), and Ctrl pressed or released without
+        // moving by its key events. Recomputed when the output or the label changes under a still mouse.
+        [NonSerialized] private readonly List<Rect> linkRects = new List<Rect>();
+        // The mouse relative to the visible output (content position minus scroll), so a scroll under a still mouse
+        // (wheel, scrollbar, auto-scroll on new output) moves it to other text.
+        [NonSerialized] private Vector2 linkMouse, linkScroll;
+        [NonSerialized] private bool linkHeld, linkMouseInView;
+        [NonSerialized] private int linkVersion = -1;
+        [NonSerialized] private Rect linkLabel;
+
+        private void TrackLinkHover(Event e, bool inView, Rect labelRect, string text)
+        {
+            bool control = e.keyCode == KeyCode.LeftControl || e.keyCode == KeyCode.RightControl || e.keyCode == KeyCode.LeftCommand || e.keyCode == KeyCode.RightCommand;
+            bool changed;
+            if (e.type == EventType.MouseMove)
+            {
+                linkMouse = e.mousePosition - scrollPosition; linkMouseInView = inView; linkHeld = e.control || e.command;
+                changed = true;
+            }
+            else if ((e.type == EventType.KeyDown || e.type == EventType.KeyUp) && control)
+            {
+                linkHeld = e.type == EventType.KeyDown;
+                changed = true;
+            }
+            // Layout has only a placeholder label rectangle.
+            else if (e.type == EventType.Layout) return;
+            else if (e.type == EventType.Repaint) changed = linkHeld && (linkVersion != buffer.Version || linkLabel != labelRect || linkScroll != scrollPosition);
+            // Any other event without Ctrl (a click, a key) ends it: Ctrl may have been released outside the window.
+            else { changed = linkHeld && !(e.control || e.command); if (changed) linkHeld = false; }
+            if (!changed) return;
+            int before = linkRects.Count;
+            Rect firstBefore = before > 0 ? linkRects[0] : default(Rect);
+            linkRects.Clear();
+            linkVersion = buffer.Version; linkLabel = labelRect; linkScroll = scrollPosition;
+            int start, length;
+            if (linkHeld && linkMouseInView && UrlAt(terminalStyle, labelRect, text, linkMouse + scrollPosition, out start, out length) != null)
+                AddLinkRects(terminalStyle, labelRect, new GUIContent(text), start, length, linkRects);
+            if (e.type != EventType.Repaint && (linkRects.Count != before || (before > 0 && linkRects[0] != firstBefore))) Repaint();
+        }
+
+        // One rectangle per screen line the characters [start, start + length) of the displayed text cover.
+        private static void AddLinkRects(GUIStyle style, Rect rect, GUIContent content, int start, int length, List<Rect> rects)
+        {
+            float glyph = style.CalcSize(new GUIContent("M")).x - style.padding.horizontal;
+            Vector2 at = style.GetCursorPixelPosition(rect, content, start);
+            for (int i = start; i < start + length; i++)
+            {
+                Vector2 next = style.GetCursorPixelPosition(rect, content, i + 1);
+                float right = Mathf.Approximately(next.y, at.y) ? next.x : at.x + glyph;
+                int last = rects.Count - 1;
+                if (last >= 0 && Mathf.Approximately(rects[last].y, at.y)) rects[last] = Rect.MinMaxRect(rects[last].xMin, at.y, right, at.y + style.lineHeight);
+                else rects.Add(Rect.MinMaxRect(at.x, at.y, right, at.y + style.lineHeight));
+                at = next;
+            }
+        }
+
+        // The http(s) URL whose characters are under the point, or null; start and length locate it in the
+        // displayed text.
+        private static string UrlAt(GUIStyle style, Rect rect, string text, Vector2 point, out int start, out int length)
+        {
+            start = length = 0;
             var content = new GUIContent(text);
             string shown = RichToPlain(text);
-            if (!rect.Contains(point) || shown.Length == 0) return false;
+            if (!rect.Contains(point) || shown.Length == 0) return null;
             // The last character that starts at or before the point in reading order. GUIStyle.GetCursorStringIndex
             // is not used: after its first call it maps the same point to wrong characters (seen in Unity 6000.3).
             float lineHeight = style.lineHeight;
@@ -892,15 +968,11 @@ namespace UnityTerminal
             }
             // Only a point on the character itself counts (not the empty space around the text, past a line's
             // end, or outside the label).
-            if (index < 0 || shown[index] == '\n') return false;
+            if (index < 0 || shown[index] == '\n') return null;
             Vector2 left = style.GetCursorPixelPosition(rect, content, index), next = style.GetCursorPixelPosition(rect, content, index + 1);
             float right = Mathf.Approximately(next.y, left.y) ? next.x : left.x + style.CalcSize(new GUIContent("M")).x - style.padding.horizontal;
-            if (point.y < left.y || point.y >= left.y + style.lineHeight || point.x < left.x - 1 || point.x > right + 1) return false;
-            int start, length;
-            string url = TerminalInput.FindUrl(shown, index, out start, out length);
-            if (url == null) return false;
-            InteractiveTerminalView.OpenUrl(url);
-            return true;
+            if (point.y < left.y || point.y >= left.y + style.lineHeight || point.x < left.x - 1 || point.x > right + 1) return null;
+            return TerminalInput.FindUrl(shown, index, out start, out length);
         }
 
         // TerminalBuffer.GetRichText's text as displayed: without its tags. Every literal '<' there is inside

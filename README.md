@@ -34,7 +34,7 @@ PowerShell과 Codex·WSL 세션은 별도의 숨김 호스트 프로세스에서
 
 처음 실행할 때 Windows 기본 제공 PowerShell과 .NET Framework 컴파일러로 호스트를 빌드하고 `Library/UnityTerminal/Host`에 캐시합니다. 별도 SDK 설치나 다운로드는 필요하지 않으며, 통신은 현재 Windows 사용자만 접근 가능한 로컬 명명된 파이프를 사용합니다. `Stop`은 현재 대화형 앱을 종료하고, `Restart`·셸 변경·터미널 창 닫기는 해당 창의 전체 세션을 종료합니다. Unity 종료 시에도 호스트와 프로세스 트리를 정리합니다. Unity를 완전히 종료한 뒤의 세션 복원은 지원하지 않습니다.
 
-**링크 열기:** 터미널 출력의 `http://`·`https://` 주소를 **Ctrl+클릭**하면 기본 브라우저로 엽니다. 일반 셸 출력과 Claude·Codex 같은 대화형 화면 모두 해당합니다. 그냥 클릭은 지금처럼 선택·클릭 이동에 쓰이고, 마우스를 받는 앱(Codex)에서도 Ctrl+클릭한 주소는 앱에 보내지 않고 터미널이 엽니다. 대화형 화면에서는 Ctrl을 누른 채 주소 위에 마우스를 올리면 밑줄과 손 모양 커서가 표시됩니다. 앱이 여러 줄로 나눠 그린 긴 주소는 한 주소로 이어서 엽니다. 주소 끝의 마침표·쉼표와 짝이 없는 닫는 괄호는 주소에서 제외합니다.
+**링크 열기:** 터미널 출력의 `http://`·`https://` 주소를 **Ctrl+클릭**하면 기본 브라우저로 엽니다. 일반 셸 출력과 Claude·Codex 같은 대화형 화면 모두 해당합니다. 그냥 클릭은 지금처럼 선택·클릭 이동에 쓰이고, 마우스를 받는 앱(Codex)에서도 Ctrl+클릭한 주소는 앱에 보내지 않고 터미널이 엽니다. 두 화면 모두 Ctrl을 누른 채 주소 위에 마우스를 올리면 주소 전체에 밑줄과 손 모양 커서가 표시됩니다. 앱이 여러 줄로 나눠 그린 긴 주소는 한 주소로 이어서 엽니다. 주소 끝의 마침표·쉼표와 짝이 없는 닫는 괄호는 주소에서 제외합니다.
 
 **진단 캡처:** 터미널이 먹통처럼 보이는 등 문제가 생기면 그 상태에서 **Tools → Unity Terminal → Capture Diagnostics**를 실행합니다. 프로젝트의 `Logs/UnityTerminal/diagnostics-<시각>.txt`에 그 순간의 내부 상태를 저장하고, 경로를 Console에 출력하며 클립보드에 복사합니다. **Open Diagnostics Folder**로 폴더를 열 수 있습니다. 저장 내용은 다음과 같습니다.
 
@@ -91,7 +91,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./Packages/com.catch.unityte
 
 일반 셸 출력의 링크 검사는 `Tests~/TerminalLinkProbe.cs`를 `Assets/Editor`에 복사하고 `Temp/RunTerminalLinkProbe` 파일을 만든 뒤 **Assets → Refresh**를 실행합니다. 실제 버퍼의 서식 텍스트를 터미널과 같은 선택 가능 라벨에 그리고 IMGUI 마우스 이벤트로 Ctrl+클릭해, 색·굵게 서식이나 꺾쇠가 앞에 있는 주소도 클릭한 주소가 열리는지, 주소 밖 빈 곳이나 줄 끝 너머를 누르면 열리지 않는지 검사합니다. 브라우저는 열지 않고 열린 주소만 기록하며 결과는 `Temp/TerminalLinkProbe.result.txt`에 저장합니다. 검사 후 복사한 스크립트를 삭제합니다.
 
-실제 터미널 창의 링크 검사는 `Tests~/TerminalOutputLinkProbe.cs`를 같은 방법으로 복사하고 `Temp/RunTerminalOutputLinkProbe` 파일을 만든 뒤 **Assets → Refresh**를 실행합니다. 셸 없이 실제 `UnityTerminalWindow`를 띄워 출력에 주소를 넣고 같은 주소를 연속으로 Ctrl+클릭해, 두 번째 이후 클릭과 일반 클릭 뒤의 클릭에서도 열리는지 검사합니다. 결과는 `Temp/TerminalOutputLinkProbe.result.txt`에 저장합니다.
+실제 터미널 창의 링크 검사는 `Tests~/TerminalOutputLinkProbe.cs`를 같은 방법으로 복사하고 `Temp/RunTerminalOutputLinkProbe` 파일을 만든 뒤 **Assets → Refresh**를 실행합니다. 셸 없이 실제 `UnityTerminalWindow`를 띄워 출력에 주소를 넣고 같은 주소를 연속으로 Ctrl+클릭해, 두 번째 이후 클릭과 일반 클릭 뒤의 클릭에서도 열리는지, Ctrl을 누른 채 주소 위에 마우스를 올리거나 Ctrl을 누르고 뗄 때 밑줄 표시가 맞게 켜지고 꺼지는지 검사합니다. 결과는 `Temp/TerminalOutputLinkProbe.result.txt`에 저장합니다.
 
 대화형 화면과 Windows ConPTY 검사는 다음 명령으로 실행합니다. `-SkipNativeTests`는 화면·키 인코딩만 검사하며, `-CodexSmokeTest`는 설치된 Codex의 시작 화면까지 확인합니다. 모델에 작업 요청을 보내거나 로그인·프로젝트 신뢰 승인을 대신 진행하지 않습니다.
 

@@ -19,6 +19,7 @@ namespace UnityTerminal.Tests
         private readonly StringBuilder log = new StringBuilder(), opened = new StringBuilder();
         private object originalOpenUrl;
         private int stage, failures, paints;
+        private Vector2 hoverPoint;
         private double next;
 
         private void OnEnable() { wantsMouseMove = true; }
@@ -82,6 +83,35 @@ namespace UnityTerminal.Tests
             SendEvent(new Event { type = EventType.MouseUp, mousePosition = point, button = 0, clickCount = 1, modifiers = modifiers });
         }
 
+        private void Move(Vector2 point, EventModifiers modifiers)
+        {
+            SendEvent(new Event { type = EventType.MouseMove, mousePosition = point, modifiers = modifiers });
+        }
+
+        // A point on "PS" of the first prompt line.
+        private Vector2 PromptPoint() { return UrlPoint(-UrlStart() + 1); }
+
+        private int UrlStart()
+        {
+            object buffer = Base.GetField("buffer", Hidden).GetValue(this);
+            string rich = (string)buffer.GetType().GetMethod("GetRichText").Invoke(buffer, null);
+            string shown = (string)Base.GetMethod("RichToPlain", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { rich });
+            return shown.IndexOf("\nhttps://www.google.com", StringComparison.Ordinal) + 1;
+        }
+
+        // The underline is one rectangle per screen line, covering every character of the URL.
+        private void Hover(string name, bool expected)
+        {
+            var rects = (System.Collections.Generic.List<Rect>)Base.GetField("linkRects", Hidden).GetValue(this);
+            var style = (GUIStyle)Base.GetField("terminalStyle", Hidden).GetValue(this);
+            float glyph = style.CalcSize(new GUIContent("M")).x - style.padding.horizontal;
+            float width = 0;
+            foreach (Rect r in rects) width += r.width;
+            bool ok = expected ? rects.Count == 1 && Mathf.Abs(width - "https://www.google.com".Length * glyph) < glyph / 2 : rects.Count == 0;
+            if (!ok) failures++;
+            log.AppendLine((ok ? "PASS: " : "FAIL: ") + "hover: " + name + " rects=" + rects.Count + " width=" + width + " expected=" + ("https://www.google.com".Length * glyph));
+        }
+
         private void Check(string name, string expected)
         {
             bool ok = opened.ToString() == expected;
@@ -115,6 +145,53 @@ namespace UnityTerminal.Tests
                         Check("a plain click (selecting in the label) opens nothing", "");
                         Click(UrlPoint(15), EventModifiers.Control);
                         Check("Ctrl+click after a plain click opens it", "https://www.google.com|");
+                        return;
+                    case 4:
+                        {
+                            // Ctrl held over the URL: underlined across the whole URL (link rectangles) until released.
+                            Vector2 url = UrlPoint(4);
+                            Move(url, EventModifiers.Control);
+                            Hover("moving over the URL with Ctrl held marks it", true);
+                            Move(url, EventModifiers.None);
+                            Hover("moving without Ctrl clears it", false);
+                            SendEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.LeftControl, modifiers = EventModifiers.Control, mousePosition = url });
+                            Hover("pressing Ctrl over the URL without moving marks it", true);
+                            SendEvent(new Event { type = EventType.KeyUp, keyCode = KeyCode.LeftControl, mousePosition = url });
+                            Hover("releasing Ctrl clears it", false);
+                            Move(PromptPoint(), EventModifiers.Control);
+                            Hover("Ctrl over other text marks nothing", false);
+                            Move(url, EventModifiers.Control);
+                            Hover("back over the URL with Ctrl marks it again", true);
+                            SendEvent(new Event { type = EventType.MouseDown, mousePosition = PromptPoint(), button = 0, clickCount = 1 });
+                            SendEvent(new Event { type = EventType.MouseUp, mousePosition = PromptPoint(), button = 0, clickCount = 1 });
+                            Hover("a click without Ctrl (Ctrl released outside the window) clears it", false);
+                        }
+                        // Output long enough to scroll; the URL stays on the second line.
+                        var filler = new StringBuilder();
+                        for (int i = 0; i < 80; i++) filler.Append("filler line ").Append(i).Append('\n');
+                        Base.GetMethod("AppendSystemMessage", Hidden).Invoke(this, new object[] { filler.ToString() });
+                        Repaint();
+                        return;
+                    case 5:
+                        Base.GetField("scrollPosition", Hidden).SetValue(this, Vector2.zero);
+                        Repaint();
+                        return;
+                    case 6:
+                        hoverPoint = UrlPoint(4);
+                        Move(hoverPoint, EventModifiers.Control);
+                        Hover("scrollable output: Ctrl over the URL marks it", true);
+                        // The wheel under a still mouse: the URL scrolls away from under it.
+                        SendEvent(new Event { type = EventType.ScrollWheel, delta = new Vector2(0, 10), mousePosition = hoverPoint, modifiers = EventModifiers.Control });
+                        Repaint();
+                        return;
+                    case 7:
+                        log.AppendLine("INFO: scrolled to " + Base.GetField("scrollPosition", Hidden).GetValue(this));
+                        Hover("after Ctrl+wheel moved other text under the still mouse, it is no longer marked", false);
+                        Base.GetField("scrollPosition", Hidden).SetValue(this, Vector2.zero);
+                        Repaint();
+                        return;
+                    case 8:
+                        Hover("scrolled back (as by the scrollbar) under the still mouse, it is marked again", true);
                         return;
                     default:
                         log.AppendLine(failures == 0 ? "RESULT: PASS" : "RESULT: FAIL (" + failures + ")");
