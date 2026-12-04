@@ -701,10 +701,9 @@ namespace UnityTerminal
         {
             if (toolbarLabelStyle == null)
                 toolbarLabelStyle = new GUIStyle(EditorStyles.miniLabel) { clipping = TextClipping.Clip, wordWrap = false };
-            bool showStop = interactiveSession != null;
             float autoScrollWidth = EditorStyles.toolbarButton.CalcSize(AutoScrollContent).x;
             float viewMenuWidth = EditorStyles.toolbarDropDown.CalcSize(ViewMenuContent).x;
-            TerminalToolbarLayout layout = TerminalToolbarLayout.Compute(position.width, autoScrollWidth, viewMenuWidth, showStop);
+            TerminalToolbarLayout layout = TerminalToolbarLayout.Compute(position.width, autoScrollWidth, viewMenuWidth);
 
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
 
@@ -746,36 +745,17 @@ namespace UnityTerminal
 
             GUILayout.FlexibleSpace();
 
-            // Status and directory labels shrink (and clip) before any button loses space.
+            // Status labels shrink (and clip) before any button loses space. The current folder is not shown: the
+            // shell prompt shows it.
             if (interactiveStatus != null)
                 GUILayout.Label(new GUIContent("Interactive error", interactiveStatus), toolbarLabelStyle, GUILayout.MinWidth(0));
             if (session != null && !session.IsReady)
                 GUILayout.Label("Connecting...", toolbarLabelStyle, GUILayout.MinWidth(0));
 
-            // Display current folder name (clean UX)
-            string displayFolder = "Root";
-            if (!string.IsNullOrEmpty(currentWorkingDirectory))
-            {
-                displayFolder = Path.GetFileName(currentWorkingDirectory);
-                if (string.IsNullOrEmpty(displayFolder)) // Root drive case (e.g. C:\)
-                {
-                    displayFolder = currentWorkingDirectory;
-                }
-            }
-            GUILayout.Label(new GUIContent("Dir: " + displayFolder, currentWorkingDirectory), toolbarLabelStyle, GUILayout.MinWidth(0));
-
             if (layout.CollapseSettings == false) GUILayout.Space(TerminalToolbarLayout.Gap);
 
-            // Clear Log
-            if (GUILayout.Button("Clear", EditorStyles.toolbarButton, GUILayout.Width(TerminalToolbarLayout.ClearWidth)))
-            {
-                if (interactiveSession != null) SendInteractive("\x0c");
-                else ClearTerminalBuffer();
-            }
-
-            if (showStop == true && GUILayout.Button("Stop", EditorStyles.toolbarButton, GUILayout.Width(TerminalToolbarLayout.StopWidth)))
-                StopInteractive(null);
-
+            // No Clear or Stop button: the shell clears with cls/clear, an app ends with Ctrl+C or its own exit
+            // command, and Restart recovers a hung session.
             // Restart Shell
             EditorGUI.BeginDisabledGroup(waitingForShellDiscovery);
             if (GUILayout.Button("Restart", EditorStyles.toolbarButton, GUILayout.Width(TerminalToolbarLayout.RestartWidth)))
