@@ -42,6 +42,7 @@ namespace UnityTerminal.Tests
                 window.titleContent = new GUIContent(Title);
                 window.position = new Rect(160, 160, 760, 380);
                 window.ShowUtility();
+                KeepOnExit();
                 SessionState.SetInt("ShellPromptProbe.Window", window.GetInstanceID());
                 deadline = EditorApplication.timeSinceStartup + 30;
                 EditorApplication.update += Tick;
@@ -51,6 +52,8 @@ namespace UnityTerminal.Tests
         private static object Get(string name) { return Window.GetField(name, Hidden).GetValue(window); }
         private static bool Prop(string name) { return (bool)Window.GetProperty(name, Hidden).GetValue(window, null); }
         private static void Call(string name, params object[] args) { Window.GetMethod(name, Hidden).Invoke(window, args); }
+        // exit at a terminal closes it when other terminals are open (the user has its own): keep the probe window.
+        private static void KeepOnExit() { Window.GetField("keepOnShellExit", Hidden).SetValue(window, true); }
 
         // A stand-in for claude: turns on the kitty keyboard flags (CSI > 1 u) the way Claude does, reads VT input
         // and prints the bytes it gets. Argument "pop" pops the flags at exit ('q'); "nopop" exits without popping,
@@ -205,6 +208,8 @@ namespace UnityTerminal.Tests
                             {
                                 exited = prompt; quickExitsSent++;
                                 Call("SendInteractive", "exit\r");
+                                // Stand in for a shell that exits by itself: input from the user makes an exit the user's own.
+                                Window.GetField("shellPromptInput", Hidden).SetValue(window, false);
                             }
                             return;
                         }
@@ -342,6 +347,7 @@ namespace UnityTerminal.Tests
             foreach (UnityTerminalWindow candidate in Resources.FindObjectsOfTypeAll<UnityTerminalWindow>())
                 if (candidate.GetInstanceID() == SessionState.GetInt("ShellPromptProbe.Window", 0)) window = candidate;
             if (window == null) { log.AppendLine("ERROR: probe window missing after reload"); Finish(false); return; }
+            KeepOnExit();
             deadline = EditorApplication.timeSinceStartup + 15;
             EditorApplication.update += AfterReloadTick;
         }

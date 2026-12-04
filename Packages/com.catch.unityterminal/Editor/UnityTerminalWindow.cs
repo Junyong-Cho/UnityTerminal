@@ -120,6 +120,10 @@ namespace UnityTerminal
         [NonSerialized] private bool shellPromptPending;
         [NonSerialized] private double shellPromptStarted;
         [NonSerialized] private int shellQuickExits;
+        // True once the user sent input to the current shell prompt: its exit is the user's, not a failed start.
+        [NonSerialized] private bool shellPromptInput;
+        // Set by test windows (probes) so exit at their prompt starts a new prompt instead of closing them.
+        [NonSerialized] private bool keepOnShellExit;
         private bool IsShellPrompt { get { return interactiveSession != null && string.IsNullOrEmpty(interactiveCommand); } }
         private int inputCursorIndex;
         private int inputSelectIndex;
@@ -340,7 +344,17 @@ namespace UnityTerminal
         private void StartShellPrompt()
         {
             shellPromptPending = false;
+            shellPromptInput = false;
             if (StartInteractive("")) shellPromptStarted = EditorApplication.timeSinceStartup;
+        }
+
+        // Runs after the exit that scheduled it. Exits in several terminals in the same update all see the others
+        // still open, so the count is checked again here: the last terminal left gets a new prompt instead.
+        private void CloseAfterShellExit()
+        {
+            if (this == null || interactiveSession != null) return;
+            if (OpenTerminals().Count > 1) Close();
+            else StartShellPrompt();
         }
 
         private void KillShellProcess()
@@ -479,6 +493,7 @@ namespace UnityTerminal
         private void SendInteractive(string text)
         {
             string error;
+            if (IsShellPrompt) shellPromptInput = true;
             if (interactiveSession != null && !interactiveSession.TrySend(text, out error)) interactiveView.ShowError(error);
         }
 
@@ -496,15 +511,25 @@ namespace UnityTerminal
             {
                 if (IsShellPrompt)
                 {
-                    // A prompt that exits immediately twice cannot run; avoid an endless restart loop.
-                    bool quick = EditorApplication.timeSinceStartup - shellPromptStarted < QuickExitSeconds;
-                    shellQuickExits = quick ? shellQuickExits + 1 : 0;
+                    // exit at the shell prompt. A shell that exits right after starting without any input from the
+                    // user did not run (or the host predates prompt mode); two of those in a row stop the restarts.
+                    // Any exit after the user typed (a quick "exit" in a new tab included) is the user's own.
+                    bool failedStart = !shellPromptInput && EditorApplication.timeSinceStartup - shellPromptStarted < QuickExitSeconds;
+                    shellQuickExits = failedStart ? shellQuickExits + 1 : 0;
                     if (shellQuickExits >= 2)
                     {
                         StopInteractive("[System Error] The shell prompt exited right after starting (code " + code + "). Use Restart.");
                         return;
                     }
                     StopInteractive(null);
+                    // With other terminals open, exit closes this one (like closing a tab); the last one gets a new
+                    // prompt instead, so a terminal stays open. A failed start restarts so the guard above can show
+                    // why instead of closing the tab silently.
+                    if (!failedStart && !keepOnShellExit && OpenTerminals().Count > 1)
+                    {
+                        EditorApplication.delayCall += CloseAfterShellExit;
+                        return;
+                    }
                     StartShellPrompt();
                     return;
                 }
