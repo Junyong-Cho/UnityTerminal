@@ -5,7 +5,8 @@ namespace UnityTerminal
     // Decides how the terminal toolbar fits the window width. Pure arithmetic, so it can be checked
     // without drawing: the window measures text widths and passes them in.
     // Restart always keeps its width. When the full toolbar does not fit, the font size slider and
-    // AutoScroll collapse into a View menu and the shell popup shrinks. Status labels are drawn
+    // AutoScroll collapse into a View menu and the shell popup shrinks. AutoScroll shows only with the classic
+    // input line; hidden, its width is 0 and it takes no space. Status labels are drawn
     // shrinkable, so they give up space before any button does.
     internal struct TerminalToolbarLayout
     {
@@ -27,10 +28,16 @@ namespace UnityTerminal
             return RestartWidth + (newTabButton == true ? NewTabWidth : 0);
         }
 
+        // The AutoScroll button and the gap before it; nothing when the button is hidden.
+        private static float AutoScrollSpace(float autoScrollWidth)
+        {
+            return autoScrollWidth > 0 ? Gap + autoScrollWidth : 0;
+        }
+
         public static TerminalToolbarLayout Compute(float windowWidth, float autoScrollWidth, float viewMenuWidth)
         {
             float available = windowWidth - Padding;
-            float full = ShellPopupWidth + Gap + FontLabelWidth + FontSliderWidth + Gap + autoScrollWidth + LabelReserve + Gap + ButtonsWidth(true);
+            float full = ShellPopupWidth + Gap + FontLabelWidth + FontSliderWidth + AutoScrollSpace(autoScrollWidth) + LabelReserve + Gap + ButtonsWidth(true);
             if (full <= available) return new TerminalToolbarLayout { CollapseSettings = false, ShellWidth = ShellPopupWidth };
             float shell = available - viewMenuWidth - ButtonsWidth(false) - LabelReserve;
             shell = Mathf.Clamp(shell, MinShellPopupWidth, ShellPopupWidth);
@@ -41,7 +48,7 @@ namespace UnityTerminal
         public float FixedWidth(float autoScrollWidth, float viewMenuWidth)
         {
             if (CollapseSettings == true) return ShellWidth + viewMenuWidth + ButtonsWidth(false);
-            return ShellWidth + Gap + FontLabelWidth + FontSliderWidth + Gap + autoScrollWidth + Gap + ButtonsWidth(true);
+            return ShellWidth + Gap + FontLabelWidth + FontSliderWidth + AutoScrollSpace(autoScrollWidth) + Gap + ButtonsWidth(true);
         }
     }
 }

@@ -118,6 +118,13 @@ namespace UnityTerminal
         private const string ClassicInputMenu = "Tools/Unity Terminal/Classic Input Line";
         private const double QuickExitSeconds = 3;
         [NonSerialized] private bool shellPromptPending;
+        // Whether this terminal started with the classic input line (the menu setting when its shell started; a
+        // change applies from the next start). Kept over domain reloads. AutoScroll only moves the classic output
+        // log; autoScrollShown also needs that log on screen.
+        [SerializeField] private bool classicInputLine;
+        // Whether the toolbar shows AutoScroll: the classic input line with its output log on screen (an app run
+        // from it uses the interactive view, which ignores AutoScroll).
+        [NonSerialized] private bool autoScrollShown;
         [NonSerialized] private double shellPromptStarted;
         [NonSerialized] private int shellQuickExits;
         // True once the user sent input to the current shell prompt: its exit is the user's, not a failed start.
@@ -314,7 +321,8 @@ namespace UnityTerminal
             try
             {
                 session = HostedShellSession.Start(shellType, currentWorkingDirectory);
-                shellPromptPending = !EditorPrefs.GetBool(ClassicInputKey, false);
+                classicInputLine = EditorPrefs.GetBool(ClassicInputKey, false);
+                shellPromptPending = !classicInputLine;
                 shellQuickExits = 0;
             }
             catch (Exception ex)
@@ -780,14 +788,17 @@ namespace UnityTerminal
         }
 
         private static readonly GUIContent AutoScrollContent = new GUIContent("AutoScroll");
-        private static readonly GUIContent ViewMenuContent = new GUIContent("View", "Font size and AutoScroll");
+        private static readonly GUIContent ViewMenuContent = new GUIContent("View", "Font size and new tab (AutoScroll too with the classic input line)");
         [NonSerialized] private GUIStyle toolbarLabelStyle;
 
         private void DrawToolbar()
         {
             if (toolbarLabelStyle == null)
                 toolbarLabelStyle = new GUIStyle(EditorStyles.miniLabel) { clipping = TextClipping.Clip, wordWrap = false };
-            float autoScrollWidth = EditorStyles.toolbarButton.CalcSize(AutoScrollContent).x;
+            // Decided at the Layout event so every event of one GUI pass draws the same controls.
+            if (Event.current.type == EventType.Layout) autoScrollShown = classicInputLine && interactiveSession == null;
+            // 0: no AutoScroll button (shell prompt, or an app running from the classic input line).
+            float autoScrollWidth = autoScrollShown ? EditorStyles.toolbarButton.CalcSize(AutoScrollContent).x : 0;
             float viewMenuWidth = EditorStyles.toolbarDropDown.CalcSize(ViewMenuContent).x;
             TerminalToolbarLayout layout = TerminalToolbarLayout.Compute(position.width, autoScrollWidth, viewMenuWidth);
 
@@ -822,11 +833,13 @@ namespace UnityTerminal
                 int newFontSize = EditorGUILayout.IntSlider(fontSize, 10, 24, GUILayout.Width(TerminalToolbarLayout.FontSliderWidth));
                 if (newFontSize != fontSize) SetFontSize(newFontSize);
 
-                GUILayout.Space(TerminalToolbarLayout.Gap);
-
                 // Auto Scroll
-                bool newAutoScroll = GUILayout.Toggle(autoScroll, AutoScrollContent, EditorStyles.toolbarButton, GUILayout.Width(autoScrollWidth));
-                if (newAutoScroll != autoScroll) SetAutoScroll(newAutoScroll);
+                if (autoScrollShown)
+                {
+                    GUILayout.Space(TerminalToolbarLayout.Gap);
+                    bool newAutoScroll = GUILayout.Toggle(autoScroll, AutoScrollContent, EditorStyles.toolbarButton, GUILayout.Width(autoScrollWidth));
+                    if (newAutoScroll != autoScroll) SetAutoScroll(newAutoScroll);
+                }
             }
 
             GUILayout.FlexibleSpace();
@@ -861,8 +874,11 @@ namespace UnityTerminal
         private void ShowViewMenu(Rect anchor)
         {
             var menu = new GenericMenu();
-            menu.AddItem(AutoScrollContent, autoScroll, () => SetAutoScroll(!autoScroll));
-            menu.AddSeparator("");
+            if (autoScrollShown)
+            {
+                menu.AddItem(AutoScrollContent, autoScroll, () => SetAutoScroll(!autoScroll));
+                menu.AddSeparator("");
+            }
             for (int size = 10; size <= 24; size++)
             {
                 int menuSize = size;
