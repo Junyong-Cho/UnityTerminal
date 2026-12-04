@@ -129,6 +129,10 @@ namespace UnityTerminal
         [NonSerialized] private int shellQuickExits;
         // True once the user sent input to the current shell prompt: its exit is the user's, not a failed start.
         [NonSerialized] private bool shellPromptInput;
+        // Classic input line: when its shell started and whether the user sent it a command since, to tell exit
+        // from a shell that could not start (both reset on domain reload: the exit then counts as the user's).
+        [NonSerialized] private double classicShellStarted;
+        [NonSerialized] private bool classicShellInput;
         // Set by test windows (probes) so exit at their prompt starts a new prompt instead of closing them.
         [NonSerialized] private bool keepOnShellExit;
         private bool IsShellPrompt { get { return interactiveSession != null && string.IsNullOrEmpty(interactiveCommand); } }
@@ -324,6 +328,8 @@ namespace UnityTerminal
                 classicInputLine = EditorPrefs.GetBool(ClassicInputKey, false);
                 shellPromptPending = !classicInputLine;
                 shellQuickExits = 0;
+                classicShellStarted = EditorApplication.timeSinceStartup;
+                classicShellInput = false;
             }
             catch (Exception ex)
             {
@@ -363,6 +369,14 @@ namespace UnityTerminal
             if (this == null || interactiveSession != null) return;
             if (OpenTerminals().Count > 1) Close();
             else StartShellPrompt();
+        }
+
+        // Classic input line counterpart of CloseAfterShellExit: the count is checked again for the same reason.
+        private void CloseAfterClassicExit()
+        {
+            if (this == null || session != null) return;
+            if (OpenTerminals().Count > 1) Close();
+            else StartShell();
         }
 
         private void KillShellProcess()
@@ -432,8 +446,20 @@ namespace UnityTerminal
             int exitCode;
             if (session.TryGetExitCode(out exitCode))
             {
+                // Classic input line: exit closes this terminal when others are open and starts a new shell in the
+                // last one, as at the shell prompt (UpdateInteractive). A shell that exits right after starting
+                // without a command did not run: it keeps the message and the tab, so it neither closes silently
+                // nor restarts forever.
+                bool userExit = classicInputLine && !shellPromptPending &&
+                    (classicShellInput || EditorApplication.timeSinceStartup - classicShellStarted >= QuickExitSeconds);
                 KillShellProcess();
                 AppendSystemMessage($"\n[System] Shell session exited with code {exitCode}.\n");
+                if (userExit)
+                {
+                    if (!keepOnShellExit && OpenTerminals().Count > 1) EditorApplication.delayCall += CloseAfterClassicExit;
+                    else StartShell();
+                    return;
+                }
             }
             if (version != buffer.Version)
             {
@@ -1372,6 +1398,7 @@ namespace UnityTerminal
                 Repaint();
                 return false;
             }
+            classicShellInput = true;
             AddCommandHistory(command);
             return true;
         }
