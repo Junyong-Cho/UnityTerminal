@@ -26,6 +26,18 @@ namespace UnityTerminal
                 {
                     if (owner.StartTime.ToUniversalTime().Ticks != long.Parse(args[2])) return 3;
                     try { if (!mutex.WaitOne(0)) return 0; } catch (AbandonedMutexException) { }
+                    // Shells and apps started by this host see a Windows Terminal session, as in the external terminal:
+                    // Claude Code pushes the kitty keyboard flags (and so tells Shift+Enter apart) only when WT_SESSION
+                    // is set, in either renderer. Kept when Unity already has one (started from Windows Terminal).
+                    // Other apps may also use Windows Terminal features; the screen ignores sequences it does not know.
+                    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WT_SESSION")))
+                        Environment.SetEnvironmentVariable("WT_SESSION", Guid.NewGuid().ToString());
+                    // Windows Terminal also passes it on to WSL (WSLENV), so Claude Code inside WSL does the same.
+                    string wslEnv = (Environment.GetEnvironmentVariable("WSLENV") ?? "").Trim(':');
+                    bool shared = false;
+                    foreach (string entry in wslEnv.Split(':'))
+                        if (string.Equals(entry.Split('/')[0], "WT_SESSION", StringComparison.OrdinalIgnoreCase)) shared = true;
+                    if (!shared) Environment.SetEnvironmentVariable("WSLENV", wslEnv.Length == 0 ? "WT_SESSION" : wslEnv + ":WT_SESSION");
                     try { using (var server = new Server(args[0], args[3], args[4], args[5])) server.Run(owner); }
                     finally { mutex.ReleaseMutex(); }
                 }
