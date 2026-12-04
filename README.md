@@ -10,6 +10,8 @@ Unity Package Manager의 **Add package from git URL**에 위 주소를 입력하
 
 셸 메뉴에서 **Windows PowerShell 5.1**과 **PowerShell 7**을 구분해 선택할 수 있습니다. 창을 열 때 PowerShell 7을 확인하며, 실제로 실행 가능한 7 버전이 있을 때만 선택지가 표시됩니다. 저장된 선택이 없으면 **7을 우선 사용하고, 없으면 5.1로 시작**합니다. 직접 선택한 셸은 유지하며, 저장된 7 버전을 찾지 못하면 해당 실행에서는 5.1로 복귀합니다. 일반 명령과 Codex 실행 모두 선택한 버전을 사용합니다. 설치 상태가 바뀌면 터미널 창을 다시 열어 갱신합니다.
 
+**셸 프롬프트로 시작:** 터미널 창을 열거나 Restart·셸 변경을 하면 선택한 PowerShell이 외부 터미널과 같은 대화형 화면으로 바로 열립니다. Tab 완성, ↑/↓ 명령 기록과 명령 색 표시는 PowerShell(PSReadLine)이 처리하며 `claude`·`codex`·`wsl`도 이 화면 안에서 실행합니다. `exit`하면 새 프롬프트를 엽니다. 시작 직후 두 번 연속 종료되면 재시작을 멈추고 오류를 표시합니다. 이전 호스트에 연결된 창은 Restart 후 새 방식으로 열립니다. 기존 입력란은 Tools → Unity Terminal → Classic Input Line을 켠 뒤 Restart하면 사용할 수 있습니다.
+
 CMD·WSL 전용 메뉴는 제공하지 않습니다. 이전에 저장한 선택이 CMD 또는 WSL이면 설치된 PowerShell 7, 없으면 5.1로 시작합니다. WSL과 배포판이 설치되어 있다면 PowerShell 입력란에서 `wsl` 또는 `wsl -d Ubuntu`를 실행합니다. 같은 창이 Linux 대화형 화면으로 전환되며 `exit`하면 기존 PowerShell 화면으로 돌아옵니다. Linux의 경로·Tab 완성·히스토리는 Linux 셸이 처리합니다. `wsl --list`, `wsl --status`, `wsl uname -a` 같은 조회·단발성 명령은 기본 PowerShell 화면에 결과를 표시합니다. `wsl -e bash`, `wsl -e codex`처럼 알려진 셸이나 Codex를 직접 실행하는 경우에도 대화형 화면을 사용합니다. 변수·파이프라인·리디렉션을 포함한 PowerShell 식은 기본 셸에서 그대로 처리합니다.
 
 일반 입력란과 대화형 입력란은 포커스가 있을 때 한글 IME를 활성화하며, 포커스를 잃으면 이전 IME 설정을 복원합니다. 조합 중의 방향키·Backspace·Tab은 조합 편집에 사용합니다. 한글 조합 중 Enter를 누르면 마지막 글자를 확정하고 바로 명령을 제출하므로 Enter는 한 번이면 됩니다. 대화형 화면에서도 확정한 글자와 Enter를 한 번씩 앱에 전달합니다. 일본어·중국어처럼 Enter로 변환 후보를 확정하는 IME에서는 확정하는 Enter를 명령 제출로 전달하지 않으며, 확정 후 Enter를 한 번 더 누르면 제출합니다.

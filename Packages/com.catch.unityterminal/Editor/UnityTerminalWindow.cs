@@ -110,6 +110,17 @@ namespace UnityTerminal
         private bool preservePrimaryViewport;
         private Vector2 terminalBodySize;
         private string interactiveStatus;
+        // The shell opens as its own interactive prompt (the interactive view with an empty command) unless the
+        // classic input line is chosen in Tools > Unity Terminal. Pending until the host is ready and the font is
+        // measured. An exit starts a new prompt; two exits right after starting stop that, so a shell that cannot
+        // start does not restart forever.
+        private const string ClassicInputKey = "UnityTerminal_ClassicInput";
+        private const string ClassicInputMenu = "Tools/Unity Terminal/Classic Input Line";
+        private const double QuickExitSeconds = 3;
+        [NonSerialized] private bool shellPromptPending;
+        [NonSerialized] private double shellPromptStarted;
+        [NonSerialized] private int shellQuickExits;
+        private bool IsShellPrompt { get { return interactiveSession != null && string.IsNullOrEmpty(interactiveCommand); } }
         private int inputCursorIndex;
         private int inputSelectIndex;
         private int pendingSelection = -1;
@@ -157,6 +168,8 @@ namespace UnityTerminal
             public int Cursor, Selection, HistoryIndex, Columns, Rows;
             public Vector2 Scroll;
             public bool ScrollPending, PreserveViewport;
+            // The shell prompt was about to open (host or font not ready yet) when scripts reloaded.
+            public bool PromptPending;
             public PrimaryViewState Primary;
             public InteractiveTerminalView.ViewState AppView;
         }
@@ -205,7 +218,7 @@ namespace UnityTerminal
             var saved = new WindowResume { Shell = shellType, Directory = currentWorkingDirectory, Input = currentInput,
                 History = commandHistory.ToArray(), Cursor = inputCursorIndex, Selection = inputSelectIndex, HistoryIndex = historyIndex,
                 Scroll = scrollPosition, ScrollPending = scrollToBottomPending, PreserveViewport = preservePrimaryViewport,
-                Primary = primaryViewState, Status = interactiveStatus,
+                Primary = primaryViewState, Status = interactiveStatus, PromptPending = shellPromptPending && interactiveSession == null,
                 InteractiveId = interactiveSession == null ? "" : interactiveSession.Id,
                 InteractiveCommand = interactiveSession == null ? "" : interactiveCommand,
                 Columns = interactiveScreen == null ? 80 : interactiveScreen.Columns, Rows = interactiveScreen == null ? 24 : interactiveScreen.Rows,
@@ -234,6 +247,9 @@ namespace UnityTerminal
                 // JsonUtility saves a null string as "": no error is null again.
                 primaryViewState = saved.Primary; interactiveStatus = string.IsNullOrEmpty(saved.Status) ? null : saved.Status;
                 waitingForShellDiscovery = false; focusInputPending = true;
+                // Only a start that was actually waiting resumes: a classic session or a stopped prompt (quick exits)
+                // has no interactive session either, and stays as it was.
+                shellPromptPending = saved.PromptPending && string.IsNullOrEmpty(saved.InteractiveId);
                 if (!string.IsNullOrEmpty(saved.InteractiveId))
                 {
                     interactiveSession = session.RestoreInteractive(saved.InteractiveId);
@@ -294,6 +310,8 @@ namespace UnityTerminal
             try
             {
                 session = HostedShellSession.Start(shellType, currentWorkingDirectory);
+                shellPromptPending = !EditorPrefs.GetBool(ClassicInputKey, false);
+                shellQuickExits = 0;
             }
             catch (Exception ex)
             {
@@ -302,8 +320,32 @@ namespace UnityTerminal
             Repaint();
         }
 
+        [MenuItem(ClassicInputMenu, false, 1000)]
+        private static void ToggleClassicInput()
+        {
+            EditorPrefs.SetBool(ClassicInputKey, !EditorPrefs.GetBool(ClassicInputKey, false));
+            UnityEngine.Debug.Log("[Terminal] " + (EditorPrefs.GetBool(ClassicInputKey, false) ?
+                "Classic input line on. Restart a terminal to use it." : "Classic input line off. Restart a terminal to open the shell prompt."));
+        }
+
+        [MenuItem(ClassicInputMenu, true)]
+        private static bool ToggleClassicInputCheck()
+        {
+            Menu.SetChecked(ClassicInputMenu, EditorPrefs.GetBool(ClassicInputKey, false));
+            return true;
+        }
+
+        // Opens the shell's own prompt in the interactive view. Started from Update once the host is ready and
+        // OnGUI has measured the font (the grid size needs both).
+        private void StartShellPrompt()
+        {
+            shellPromptPending = false;
+            if (StartInteractive("")) shellPromptStarted = EditorApplication.timeSinceStartup;
+        }
+
         private void KillShellProcess()
         {
+            shellPromptPending = false;
             pendingInteractiveView = null;
             SessionState.EraseString(ResumeKey);
             if (interactiveSession != null)
@@ -356,6 +398,8 @@ namespace UnityTerminal
                 string directory;
                 if (PathCompletion.TryReadWorkingDirectory(buffer.GetLastLineText(), out directory)) currentWorkingDirectory = directory;
             }
+            if (shellPromptPending && interactiveSession == null && session != null && session.IsReady && terminalStyle != null)
+                StartShellPrompt();
             if (interactiveSession != null)
             {
                 // Both processes and parsing continue in the host while this page is visible.
@@ -450,6 +494,20 @@ namespace UnityTerminal
             int code;
             if (interactiveSession.TryGetExitCode(out code))
             {
+                if (IsShellPrompt)
+                {
+                    // A prompt that exits immediately twice cannot run; avoid an endless restart loop.
+                    bool quick = EditorApplication.timeSinceStartup - shellPromptStarted < QuickExitSeconds;
+                    shellQuickExits = quick ? shellQuickExits + 1 : 0;
+                    if (shellQuickExits >= 2)
+                    {
+                        StopInteractive("[System Error] The shell prompt exited right after starting (code " + code + "). Use Restart.");
+                        return;
+                    }
+                    StopInteractive(null);
+                    StartShellPrompt();
+                    return;
+                }
                 StopInteractive(code == 0 ? null : "[System Error] Interactive session exited with code " + code + ".");
                 return;
             }

@@ -31,6 +31,9 @@ namespace UnityTerminal.Tests
             EditorApplication.update -= Open;
             try
             {
+                // Tests the classic input line: the shell prompt mode would replace it. Restored in Finish.
+                SessionState.SetBool("UnityTerminal.ProbeClassicBefore", EditorPrefs.GetBool("UnityTerminal_ClassicInput", false));
+                EditorPrefs.SetBool("UnityTerminal_ClassicInput", true);
                 var probe = CreateInstance<PersistentSessionReloadProbe>();
                 probe.position = new Rect(90, 90, 960, 560);
                 probe.titleContent = new GUIContent("Session compile check");
@@ -160,7 +163,7 @@ namespace UnityTerminal.Tests
         private void Finish(string line)
         {
             if (finished) return;
-            finished = true; Record(line); EditorApplication.update -= Tick;
+            finished = true; EditorPrefs.SetBool("UnityTerminal_ClassicInput", SessionState.GetBool("UnityTerminal.ProbeClassicBefore", false)); Record(line); EditorApplication.update -= Tick;
             EditorApplication.delayCall += Close;
         }
     }
