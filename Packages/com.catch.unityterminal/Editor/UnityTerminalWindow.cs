@@ -231,7 +231,8 @@ namespace UnityTerminal
                 inputCursorIndex = saved.Cursor; inputSelectIndex = saved.Selection;
                 pendingCaret = saved.Cursor; pendingSelection = saved.Selection; historyIndex = saved.HistoryIndex;
                 scrollPosition = saved.Scroll; scrollToBottomPending = saved.ScrollPending; preservePrimaryViewport = saved.PreserveViewport;
-                primaryViewState = saved.Primary; interactiveStatus = saved.Status;
+                // JsonUtility saves a null string as "": no error is null again.
+                primaryViewState = saved.Primary; interactiveStatus = string.IsNullOrEmpty(saved.Status) ? null : saved.Status;
                 waitingForShellDiscovery = false; focusInputPending = true;
                 if (!string.IsNullOrEmpty(saved.InteractiveId))
                 {
@@ -747,7 +748,7 @@ namespace UnityTerminal
 
             // Status labels shrink (and clip) before any button loses space. The current folder is not shown: the
             // shell prompt shows it.
-            if (interactiveStatus != null)
+            if (!string.IsNullOrEmpty(interactiveStatus))
                 GUILayout.Label(new GUIContent("Interactive error", interactiveStatus), toolbarLabelStyle, GUILayout.MinWidth(0));
             if (session != null && !session.IsReady)
                 GUILayout.Label("Connecting...", toolbarLabelStyle, GUILayout.MinWidth(0));
