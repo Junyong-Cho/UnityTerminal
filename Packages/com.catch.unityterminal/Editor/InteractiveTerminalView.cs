@@ -35,7 +35,8 @@ namespace UnityTerminal
         private bool selecting;
         private string status;
         public Action<string> Send;
-        // Set from the launch command (TerminalInput.UsesAltEnterForNewline): Shift+Enter sends ESC CR.
+        // Set from the launch command (TerminalInput.UsesAltEnterForNewline): Shift+Enter sends ESC CR, unless the app
+        // turned on the kitty keyboard protocol (then CSI-u, see TerminalInput.EncodeShiftEnter).
         public bool AltEnterNewline;
         public Action<int, int> Resize;
 
@@ -549,7 +550,7 @@ namespace UnityTerminal
             {
                 // Preserve the modified key instead of forwarding a raw return produced
                 // by TextField. Newline-only paste is discarded by some terminal apps.
-                SendText(TerminalInput.EncodeShiftEnter(AltEnterNewline, screen.ApplicationCursor));
+                SendText(TerminalInput.EncodeShiftEnter(AltEnterNewline, screen.ApplicationCursor, screen.KeyboardFlags));
                 e.Use(); return true;
             }
             // IME commits can arrive independently of a navigation KeyDown. Never forward
@@ -597,7 +598,7 @@ namespace UnityTerminal
             text.AppendLine("ime composing=" + composing + " compositionString=[" + Input.compositionString + "] mode=" + Input.imeCompositionMode +
                 " " + composition.Describe());
             text.AppendLine("view scrollBack=" + scrollBack + "/" + screen.HistoryCount + " selection=" + selectionStart + ".." + selectionEnd +
-                " selecting=" + selecting + " snapshot=" + (selectionLines != null) + " status=[" + (status ?? "") + "] altEnterNewline=" + AltEnterNewline);
+                " selecting=" + selecting + " snapshot=" + (selectionLines != null) + " status=[" + (status ?? "") + "] altEnterNewline=" + AltEnterNewline + " keyboardFlags=" + screen.KeyboardFlags);
             text.AppendLine("screen " + screen.Columns + "x" + screen.Rows + " version=" + screen.Version + " alternate=" + screen.Alternate +
                 " cursor=" + screen.CursorX + "," + screen.CursorY + " visible=" + screen.CursorVisible + " appCursor=" + screen.ApplicationCursor +
                 " title=[" + screen.Title + "]");

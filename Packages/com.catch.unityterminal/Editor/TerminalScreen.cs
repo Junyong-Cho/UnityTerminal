@@ -43,6 +43,10 @@ namespace UnityTerminal
             public int X, Y, SavedX, SavedY, Top, Bottom;
             public bool WrapPending;
             public ScreenStyle SavedStyle = ScreenStyle.Default;
+            // Kitty keyboard flags and their push stack belong to each screen, as the protocol requires: an app on the
+            // alternate screen starts from 0 and the main screen gets its own flags back when the app leaves.
+            public int KeyboardFlags;
+            public readonly List<int> KeyboardStack = new List<int>();
         }
         private enum ParseState { Text, Escape, Csi, Osc, OscEscape, String, StringEscape, Charset }
         private readonly List<ScreenCell[]> history = new List<ScreenCell[]>();
@@ -81,6 +85,47 @@ namespace UnityTerminal
             int tracking = bits & 3;
             MouseTracking = tracking == 1 ? 1000 : tracking == 2 ? 1002 : tracking == 3 ? 1003 : 0;
             SgrMouse = (bits & 4) != 0;
+        }
+        // Kitty keyboard protocol flags the app set: CSI > n u pushes, CSI < n u pops n entries, CSI = n ; m u sets
+        // (m: 1 replace, 2 add, 3 remove); CSI ? u reports them. Claude asks with CSI ? u and, as the answer says the
+        // protocol is supported, pushes flag 1 (disambiguate): it then reads Shift+Enter only as CSI 13 ; 2 u. The
+        // Win32 input sequence loses Shift through ConPTY for such an app (it reads VT input), so the view sends
+        // CSI-u while bit 1 is set (TerminalInput.EncodeShiftEnter). Stored above the mouse bits in the display
+        // state; a host that predates this sends 0 there.
+        // The flags of the active screen (Page.KeyboardFlags): switching to or from the alternate screen switches them.
+        public int KeyboardFlags { get { return page.KeyboardFlags; } private set { page.KeyboardFlags = value; } }
+        private const int KeyboardStackLimit = 16;
+
+        private void SetKeyboardFlags(char kind, int[] p)
+        {
+            int flags = p[0] & 31;
+            if (kind == '>')
+            {
+                if (page.KeyboardStack.Count >= KeyboardStackLimit) page.KeyboardStack.RemoveAt(0);
+                page.KeyboardStack.Add(KeyboardFlags);
+                KeyboardFlags = flags;
+            }
+            else if (kind == '<')
+            {
+                // Each pop restores the flags saved by its push; popping more entries than were pushed empties the
+                // stack and resets the flags (the shell prompt does that to recover from an app that exited
+                // without popping).
+                int count = Math.Max(1, p[0]);
+                for (int i = 0; i < count; i++)
+                {
+                    if (page.KeyboardStack.Count == 0) { KeyboardFlags = 0; break; }
+                    KeyboardFlags = page.KeyboardStack[page.KeyboardStack.Count - 1];
+                    page.KeyboardStack.RemoveAt(page.KeyboardStack.Count - 1);
+                }
+            }
+            else
+            {
+                int mode = p.Length > 1 && p[1] > 0 ? p[1] : 1;
+                if (mode == 1) KeyboardFlags = flags;
+                else if (mode == 2) KeyboardFlags |= flags;
+                else if (mode == 3) KeyboardFlags &= ~flags;
+            }
+            Version++;
         }
         public bool Alternate { get { return page == alternate; } }
         public int HistoryCount { get { return Alternate ? 0 : history.Count; } }
@@ -297,8 +342,9 @@ namespace UnityTerminal
                 // typed text was drawn on the first row instead of the input line.
                 case 's': if (raw.Length == 0 || "?><=".IndexOf(raw[0]) < 0) SaveCursor(); break;
                 case 'u':
-                    if (dec) Respond("\x1b[?0u");
+                    if (dec) Respond("\x1b[?" + KeyboardFlags + "u");
                     else if (raw.Length == 0 || "><=".IndexOf(raw[0]) < 0) RestoreCursor();
+                    else SetKeyboardFlags(raw[0], p);
                     break;
                 case 'r':
                     int top = Clamp(n - 1, 0, Rows - 1), bottom = Clamp((p.Length > 1 && p[1] > 0 ? p[1] : Rows) - 1, 0, Rows - 1);
@@ -481,7 +527,7 @@ namespace UnityTerminal
         internal void WriteDisplayState(BinaryWriter writer)
         {
             writer.Write(Columns); writer.Write(Rows); writer.Write(CursorX); writer.Write(CursorY);
-            writer.Write(CursorVisible); writer.Write(CursorShape | (MouseBits() << 8)); writer.Write(ApplicationCursor); writer.Write(BracketedPaste); writer.Write(Alternate);
+            writer.Write(CursorVisible); writer.Write(CursorShape | (MouseBits() << 8) | (KeyboardFlags << 16)); writer.Write(ApplicationCursor); writer.Write(BracketedPaste); writer.Write(Alternate);
             writer.Write(Title ?? ""); writer.Write(LastAlternateText ?? "");
             writer.Write(HistoryCount);
             if (!Alternate) foreach (ScreenCell[] line in history) WriteLine(writer, line);
@@ -514,7 +560,8 @@ namespace UnityTerminal
             CursorVisible = reader.ReadBoolean();
             int shape = reader.ReadInt32();
             CursorShape = shape & 0xff;
-            SetMouseBits(shape >> 8);
+            SetMouseBits((shape >> 8) & 0xff);
+            int keyboardFlags = (shape >> 16) & 31;
             ApplicationCursor = reader.ReadBoolean(); BracketedPaste = reader.ReadBoolean(); bool isAlternate = reader.ReadBoolean();
             Title = reader.ReadString(); LastAlternateText = reader.ReadString();
             int count = reader.ReadInt32();
@@ -523,7 +570,7 @@ namespace UnityTerminal
             for (int i = 0; i < count; i++) history.Add(ReadLine(reader));
             primary = NewPage(); alternate = isAlternate ? NewPage() : null; page = isAlternate ? alternate : primary;
             for (int i = 0; i < rows; i++) page.Lines[i] = ReadLine(reader);
-            page.X = x; page.Y = y; Version++;
+            page.X = x; page.Y = y; page.KeyboardFlags = keyboardFlags; Version++;
         }
 
         private static ScreenCell[] ReadLine(BinaryReader reader)

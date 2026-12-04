@@ -592,6 +592,8 @@ namespace UnityTerminal
         {
             interactiveScreen = new TerminalScreen(columns, rows);
             interactiveView = new InteractiveTerminalView(interactiveScreen) { Send = SendInteractive,
+                // A shell prompt (empty command) gets false: what runs inside it is not known here. Claude still gets
+                // Shift+Enter there through the kitty keyboard flags it sets (TerminalInput.EncodeShiftEnter).
                 AltEnterNewline = TerminalInput.UsesAltEnterForNewline(interactiveCommand),
                 SessionDiagnostics = DescribeInteractive,
                 Resize = (width, height) =>

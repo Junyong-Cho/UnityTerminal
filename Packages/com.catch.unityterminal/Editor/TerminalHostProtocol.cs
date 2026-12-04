@@ -29,6 +29,26 @@ namespace UnityTerminal
     {
         internal const int Version = 1;
         private const int MaxFrame = 16 * 1024 * 1024;
+
+        // The shell prompt (an interactive session with an empty command) runs PromptSetup first. Each time
+        // PSReadLine is about to read a line it writes CSI < 99 u, popping every kitty keyboard flag an app left
+        // (TerminalScreen.KeyboardFlags): an app that exits without popping (killed, crashed) would otherwise keep
+        // Shift+Enter as CSI 13 ; 2 u, which PSReadLine, reading console key records, does not understand. Apps
+        // that use the flags push them again when they start. Wrapping PSConsoleHostReadLine keeps the user's prompt
+        // function untouched; $? is passed on (Write-Error -ErrorAction Ignore only sets it to false) so PSReadLine
+        // still sees whether the last command failed. Without PSReadLine nothing is wrapped. Runs in Windows
+        // PowerShell 5.1 and PowerShell 7.
+        internal const string PromptSetup =
+            "if (-not (Get-Module PSReadLine)) { Import-Module PSReadLine -ErrorAction SilentlyContinue }\n" +
+            "if (Test-Path Function:\\PSConsoleHostReadLine) {\n" +
+            "  $global:__UnityTerminalReadLine = $function:PSConsoleHostReadLine\n" +
+            "  function global:PSConsoleHostReadLine {\n" +
+            "    $unityTerminalStatus = $?\n" +
+            "    [Console]::Write([char]27 + '[<99u')\n" +
+            "    if (-not $unityTerminalStatus) { Write-Error '' -ErrorAction Ignore }\n" +
+            "    & $global:__UnityTerminalReadLine\n" +
+            "  }\n" +
+            "}\n";
         internal static void WriteFrame(Stream stream, Action<BinaryWriter> write)
         {
             using (var memory = new MemoryStream())

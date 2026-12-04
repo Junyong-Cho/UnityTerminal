@@ -22,6 +22,7 @@ namespace UnityTerminal.Tests
             Check("terminal queries and extended colors", QueriesAndColors);
             Check("prefixed CSI m is not SGR and erased cells are not underlined", PrefixedSgrAndErase);
             Check("prefixed CSI s / CSI u do not save or restore the cursor", PrefixedSaveRestoreCursor);
+            Check("kitty keyboard flags: push, pop, set, query, display state and Shift+Enter", KittyKeyboard);
             Check("keyboard encoding, paste and Codex command detection", Keyboard);
             Check("WSL prompts use ConPTY while commands and management stay in PowerShell", WslCommands);
             if (native)
@@ -130,6 +131,69 @@ namespace UnityTerminal.Tests
             var restore = new TerminalScreen(20, 5);
             restore.Feed("\x1b[2;5H\x1b[s\x1b[4;1H\x1b[?1049s\x1b[u");
             Assert(restore.CursorX == 4 && restore.CursorY == 1, "CSI s / CSI u no longer save and restore the cursor (or CSI ? s saved it)");
+        }
+
+        // Claude asks CSI ? u, pushes flag 1 and pops it at exit; while it is set, Shift+Enter must be CSI 13 ; 2 u
+        // (the Win32 input sequence reaches such an app as a plain CR through ConPTY).
+        private static void KittyKeyboard()
+        {
+            var screen = new TerminalScreen(20, 5);
+            var responses = new StringBuilder(); screen.Reply = value => responses.Append(value);
+            screen.Feed("\x1b[?u");
+            Equal("\x1b[?0u", responses.ToString());
+            screen.Feed("\x1b[>1u");
+            Assert(screen.KeyboardFlags == 1, "push did not set the flags");
+            responses.Length = 0; screen.Feed("\x1b[?u");
+            Equal("\x1b[?1u", responses.ToString());
+            screen.Feed("\x1b[>3u");
+            Assert(screen.KeyboardFlags == 3, "second push did not set the flags");
+            screen.Feed("\x1b[<u");
+            Assert(screen.KeyboardFlags == 1, "pop did not restore the previous flags");
+            screen.Feed("\x1b[=4;2u");
+            Assert(screen.KeyboardFlags == 5, "set mode 2 did not add flags");
+            screen.Feed("\x1b[=1;3u");
+            Assert(screen.KeyboardFlags == 4, "set mode 3 did not remove flags");
+            screen.Feed("\x1b[=1u");
+            Assert(screen.KeyboardFlags == 1, "set mode 1 did not replace flags");
+            // The shell prompt pops everything an app left (CSI < 99 u); popping an empty stack resets to 0.
+            screen.Feed("\x1b[>1u\x1b[>1u\x1b[<99u");
+            Assert(screen.KeyboardFlags == 0, "popping past the stack did not reset the flags");
+            screen.Feed("\x1b[<u");
+            Assert(screen.KeyboardFlags == 0, "popping an empty stack changed the flags");
+            // The flags travel to the window in the display state, beside the cursor shape and mouse modes.
+            screen.Feed("\x1b[>1u\x1b[4 q\x1b[?1002h\x1b[?1006h");
+            var copy = new TerminalScreen(20, 5);
+            var stream = new System.IO.MemoryStream();
+            screen.WriteDisplayState(new System.IO.BinaryWriter(stream));
+            stream.Position = 0;
+            copy.ReadDisplayState(new System.IO.BinaryReader(stream));
+            Assert(copy.KeyboardFlags == 1 && copy.CursorShape == 4 && copy.MouseTracking == 1002 && copy.SgrMouse, "display state lost the flags or the modes beside them");
+            screen.Reset();
+            Assert(screen.KeyboardFlags == 0, "reset kept the flags");
+            // The main and alternate screens keep separate flags and stacks.
+            screen.Feed("\x1b[>1u\x1b[?1049h");
+            Assert(screen.KeyboardFlags == 0, "the alternate screen inherited the main screen's flags");
+            screen.Feed("\x1b[>3u\x1b[>5u\x1b[<u");
+            Assert(screen.KeyboardFlags == 3, "the alternate screen's own push and pop failed");
+            screen.Feed("\x1b[?1049l");
+            Assert(screen.KeyboardFlags == 1, "leaving the alternate screen did not bring back the main screen's flags");
+            screen.Feed("\x1b[<u");
+            Assert(screen.KeyboardFlags == 0, "the main screen's stack was changed on the alternate screen");
+            screen.Feed("\x1b[?1049h\x1b[>1u\x1b[?1049l");
+            Assert(screen.KeyboardFlags == 0, "flags an app left on the alternate screen leaked to the main screen");
+            screen.Feed("\x1b[?1049h");
+            Assert(screen.KeyboardFlags == 0, "a new alternate screen kept the previous one's flags");
+            screen.Feed("\x1b[>1u");
+            stream = new System.IO.MemoryStream();
+            screen.WriteDisplayState(new System.IO.BinaryWriter(stream));
+            stream.Position = 0; copy = new TerminalScreen(20, 5);
+            copy.ReadDisplayState(new System.IO.BinaryReader(stream));
+            Assert(copy.Alternate && copy.KeyboardFlags == 1, "display state did not carry the alternate screen's flags");
+            screen.Reset();
+            Equal("\x1b[13;2u", TerminalInput.EncodeShiftEnter(false, false, 1));
+            Equal("\x1b[13;2u", TerminalInput.EncodeShiftEnter(true, false, 1));
+            Equal("\x1b\r", TerminalInput.EncodeShiftEnter(true, false, 4));
+            Equal(TerminalInput.Encode(TerminalKey.Enter, '\0', true, false, false, false), TerminalInput.EncodeShiftEnter(false, false, 0));
         }
 
         private static void QueriesAndColors()

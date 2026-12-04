@@ -560,6 +560,17 @@ namespace UnityTerminal
         // Shift+Enter as a "new line, don't submit" key; see AltEnterNewlinePrograms.
         public static string EncodeShiftEnter(bool altEnterNewline, bool applicationCursor)
         {
+            return EncodeShiftEnter(altEnterNewline, applicationCursor, 0);
+        }
+
+        // keyboardFlags: the app's kitty keyboard flags (TerminalScreen.KeyboardFlags). With bit 1 (disambiguate)
+        // the app reads VT input and expects CSI 13 ; 2 u, which ConPTY passes through unchanged (measured); the
+        // Win32 input sequence would reach it as a plain CR (submit). That is how Claude gets Shift+Enter, as in
+        // Windows Terminal, wherever it runs (a shell prompt, WSL). Apps that read console key records (PSReadLine,
+        // Codex) do not set the flags and keep the Win32 sequence, which carries Shift for them.
+        public static string EncodeShiftEnter(bool altEnterNewline, bool applicationCursor, int keyboardFlags)
+        {
+            if ((keyboardFlags & 1) != 0) return "\x1b[13;2u";
             if (altEnterNewline == true) return "\x1b\r";
             return Encode(TerminalKey.Enter, '\0', true, false, false, applicationCursor);
         }

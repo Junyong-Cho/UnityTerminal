@@ -206,7 +206,9 @@ namespace UnityTerminal
                             screen = new TerminalScreen(command.Columns, command.Rows);
                             // An empty command is the shell's own interactive prompt (PSReadLine, profile), as in an
                             // external terminal; otherwise the shell runs the command and exits with it.
-                            string arguments = string.IsNullOrEmpty(command.Text) ? "-NoLogo" : "-NoLogo -Command " + ConPtySession.QuoteArgument(command.Text);
+                            string arguments = string.IsNullOrEmpty(command.Text)
+                                ? "-NoLogo -NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(TerminalHostProtocol.PromptSetup))
+                                : "-NoLogo -Command " + ConPtySession.QuoteArgument(command.Text);
                             interactive = ConPtySession.StartProcess(executable, arguments, WorkingDirectoryForApp, command.Columns, command.Rows);
                             screen.Reply = reply => { string ignored; if (interactive != null) interactive.TrySend(reply, out ignored); };
                         }
