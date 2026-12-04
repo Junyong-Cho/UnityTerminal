@@ -20,6 +20,8 @@ namespace UnityTerminal
     internal sealed class HostState
     {
         public int HostPid, PrimaryPid, InteractivePid, BufferVersion, ScreenVersion, PrimaryExitCode, InteractiveExitCode;
+        // History position (TerminalScreen.HistoryEpoch/HistoryEnd) a receiver holds after reading Screen.
+        public int ScreenHistoryEpoch, ScreenHistoryEnd;
         public long HostStartTicks, Acknowledged;
         public bool PrimaryExited, InteractiveActive, InteractiveExited;
         public string InteractiveId = "", Failure = "", InteractiveFailure = "", Notice = "";
@@ -27,7 +29,11 @@ namespace UnityTerminal
     }
     internal static class TerminalHostProtocol
     {
+        // Fields added later go at the end of a message: a host built before them ignores what follows, and a
+        // reader finding nothing there uses the old meaning. A running host survives an editor update this way.
         internal const int Version = 1;
+        // historyEnd from ReadCommands for an editor before history deltas: send the screen in the earlier format.
+        internal const int LegacyClient = int.MinValue;
         private const int MaxFrame = 16 * 1024 * 1024;
 
         // The shell prompt (an interactive session with an empty command) runs PromptSetup first. Each time
@@ -74,7 +80,8 @@ namespace UnityTerminal
             while (offset < size) { int count = stream.Read(bytes, offset, size - offset); if (count == 0) throw new EndOfStreamException(); offset += count; }
             return bytes;
         }
-        internal static void WriteCommands(BinaryWriter writer, int bufferVersion, int screenVersion, string screenId, List<HostCommand> commands)
+        // historyEpoch/historyEnd: the screen history the client holds (-1 end: none, send all of it).
+        internal static void WriteCommands(BinaryWriter writer, int bufferVersion, int screenVersion, string screenId, int historyEpoch, int historyEnd, List<HostCommand> commands)
         {
             writer.Write(bufferVersion); writer.Write(screenVersion); writer.Write(screenId ?? ""); writer.Write(commands.Count);
             foreach (HostCommand command in commands)
@@ -82,8 +89,9 @@ namespace UnityTerminal
                 writer.Write(command.Sequence); writer.Write((byte)command.Kind); writer.Write(command.Id); writer.Write(command.Text);
                 writer.Write(command.Columns); writer.Write(command.Rows);
             }
+            writer.Write(historyEpoch); writer.Write(historyEnd);
         }
-        internal static List<HostCommand> ReadCommands(BinaryReader reader, out int bufferVersion, out int screenVersion, out string screenId)
+        internal static List<HostCommand> ReadCommands(BinaryReader reader, out int bufferVersion, out int screenVersion, out string screenId, out int historyEpoch, out int historyEnd)
         {
             bufferVersion = reader.ReadInt32(); screenVersion = reader.ReadInt32(); screenId = reader.ReadString();
             int count = reader.ReadInt32();
@@ -97,6 +105,9 @@ namespace UnityTerminal
                 if (characters > 262144 || command.Id.Length > 128) throw new InvalidDataException("Terminal input is too large.");
                 commands.Add(command);
             }
+            // An editor before history deltas sends no position and reads only the earlier screen format.
+            historyEpoch = 0; historyEnd = LegacyClient;
+            if (reader.BaseStream.Position < reader.BaseStream.Length) { historyEpoch = reader.ReadInt32(); historyEnd = reader.ReadInt32(); }
             return commands;
         }
         internal static void WriteState(BinaryWriter writer, HostState state)
@@ -108,13 +119,17 @@ namespace UnityTerminal
             writer.Write(state.Failure ?? ""); writer.Write(state.InteractiveFailure ?? "");
             writer.Write(state.Notice ?? "");
             WriteBytes(writer, state.Buffer); WriteBytes(writer, state.Screen);
+            writer.Write(state.ScreenHistoryEpoch); writer.Write(state.ScreenHistoryEnd);
         }
         internal static HostState ReadState(BinaryReader reader)
         {
-            return new HostState { HostPid = reader.ReadInt32(), HostStartTicks = reader.ReadInt64(), PrimaryPid = reader.ReadInt32(), InteractivePid = reader.ReadInt32(),
+            var state = new HostState { HostPid = reader.ReadInt32(), HostStartTicks = reader.ReadInt64(), PrimaryPid = reader.ReadInt32(), InteractivePid = reader.ReadInt32(),
                 Acknowledged = reader.ReadInt64(), BufferVersion = reader.ReadInt32(), ScreenVersion = reader.ReadInt32(), PrimaryExited = reader.ReadBoolean(), PrimaryExitCode = reader.ReadInt32(),
                 InteractiveActive = reader.ReadBoolean(), InteractiveExited = reader.ReadBoolean(), InteractiveExitCode = reader.ReadInt32(), InteractiveId = reader.ReadString(),
-                Failure = reader.ReadString(), InteractiveFailure = reader.ReadString(), Notice = reader.ReadString(), Buffer = ReadBytes(reader), Screen = ReadBytes(reader) };
+                Failure = reader.ReadString(), InteractiveFailure = reader.ReadString(), Notice = reader.ReadString(), Buffer = ReadBytes(reader), Screen = ReadBytes(reader), ScreenHistoryEnd = -1 };
+            // A host before history deltas sends whole histories and no position.
+            if (reader.BaseStream.Position < reader.BaseStream.Length) { state.ScreenHistoryEpoch = reader.ReadInt32(); state.ScreenHistoryEnd = reader.ReadInt32(); }
+            return state;
         }
         private static void WriteBytes(BinaryWriter writer, byte[] bytes) { writer.Write(bytes == null ? 0 : bytes.Length); if (bytes != null) writer.Write(bytes); }
         private static byte[] ReadBytes(BinaryReader reader)

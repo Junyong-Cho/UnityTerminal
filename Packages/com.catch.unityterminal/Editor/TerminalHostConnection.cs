@@ -34,7 +34,14 @@ namespace UnityTerminal
         private bool ready;
         private string failure;
         private HostState state;
-        private byte[] pendingBuffer, pendingScreen;
+        private byte[] pendingBuffer;
+        // Screen states not applied yet, oldest first: each may add only new history lines to the one before
+        // (TerminalScreen.WriteDisplayState), so none may be skipped. historyEpoch/historyEnd: the history the
+        // screen holds after the last of them; the host sends only lines after it. historyResync asks for all of it.
+        private readonly List<byte[]> pendingScreens = new List<byte[]>();
+        private int historyEpoch, historyEnd = -1;
+        private bool historyResync;
+        private const int MaxPendingScreens = 64;
         private string pendingScreenId;
         private int queuedCharacters;
         // Typing latency. Polling every 33 ms with Windows' default 15.6 ms timer made each key take
@@ -135,14 +142,20 @@ namespace UnityTerminal
         }
         internal bool ApplyScreen(string id, TerminalScreen target)
         {
-            byte[] bytes;
+            byte[][] states;
             lock (gate)
             {
-                if (pendingScreenId != id) return false;
-                bytes = pendingScreen; pendingScreen = null;
+                if (pendingScreenId != id || pendingScreens.Count == 0) return false;
+                states = pendingScreens.ToArray(); pendingScreens.Clear();
             }
-            if (bytes == null) return false;
-            TerminalHostProtocol.Decode(bytes, target.ReadDisplayState); return true;
+            foreach (byte[] bytes in states)
+            {
+                // A state for a history this screen does not hold (the window replaced its screen, a state was
+                // dropped): ask for the whole history. A later full state in the same batch still applies.
+                try { TerminalHostProtocol.Decode(bytes, target.ReadDisplayState); }
+                catch (TerminalHistoryMismatchException) { lock (gate) historyResync = true; wake.Set(); }
+            }
+            return true;
         }
 
         private void Run()
@@ -164,7 +177,7 @@ namespace UnityTerminal
                         Thread.Sleep(50); continue;
                     }
                     int bufferVersion = -1, screenVersion = -1; string screenId = "";
-                    HostState hello = Exchange(connected, bufferVersion, screenVersion, screenId, new List<HostCommand>());
+                    HostState hello = Exchange(connected, bufferVersion, ref screenVersion, screenId, new List<HostCommand>());
                     AcceptState(hello);
                     lock (gate)
                     {
@@ -191,7 +204,7 @@ namespace UnityTerminal
                             }
                             commands = new List<HostCommand>(inFlight);
                         }
-                        HostState update = Exchange(connected, bufferVersion, screenVersion, screenId, commands);
+                        HostState update = Exchange(connected, bufferVersion, ref screenVersion, screenId, commands);
                         AcceptState(update);
                         lock (gate) lastExchangeUtc = DateTime.UtcNow;
                         lock (gate) DiscardAcknowledged(update.Acknowledged);
@@ -218,9 +231,18 @@ namespace UnityTerminal
                 }
             }
         }
-        private static HostState Exchange(Stream stream, int bufferVersion, int screenVersion, string id, List<HostCommand> commands)
+        // Sends the commands with what the client holds and reads the host's state. A history resync (or a new
+        // connection, screenVersion -1) asks for the screen and all of its history again.
+        private HostState Exchange(Stream stream, int bufferVersion, ref int screenVersion, string id, List<HostCommand> commands)
         {
-            TerminalHostProtocol.WriteFrame(stream, writer => TerminalHostProtocol.WriteCommands(writer, bufferVersion, screenVersion, id, commands));
+            int epoch, end;
+            lock (gate)
+            {
+                if (historyResync || screenVersion < 0) { historyResync = false; screenVersion = -1; historyEnd = -1; }
+                epoch = historyEpoch; end = historyEnd;
+            }
+            int knownScreen = screenVersion;
+            TerminalHostProtocol.WriteFrame(stream, writer => TerminalHostProtocol.WriteCommands(writer, bufferVersion, knownScreen, id, epoch, end, commands));
             using (var reader = TerminalHostProtocol.ReadFrame(stream)) return TerminalHostProtocol.ReadState(reader);
         }
         private void AcceptState(HostState update)
@@ -230,7 +252,15 @@ namespace UnityTerminal
                 state = update; ready = true;
                 info.HostPid = update.HostPid; info.HostStartTicks = update.HostStartTicks;
                 if (update.Buffer != null) pendingBuffer = update.Buffer;
-                if (update.Screen != null) { pendingScreen = update.Screen; pendingScreenId = update.InteractiveId; }
+                if (update.Screen != null)
+                {
+                    if (pendingScreenId != update.InteractiveId) pendingScreens.Clear();
+                    pendingScreenId = update.InteractiveId;
+                    pendingScreens.Add(update.Screen);
+                    historyEpoch = update.ScreenHistoryEpoch; historyEnd = update.ScreenHistoryEnd;
+                    // The window is not taking states (busy editor): drop them and take the whole history next time.
+                    if (pendingScreens.Count > MaxPendingScreens) { pendingScreens.Clear(); historyResync = true; }
+                }
             }
         }
         private void DiscardAcknowledged(long acknowledged)

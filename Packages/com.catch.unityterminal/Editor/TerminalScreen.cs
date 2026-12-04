@@ -50,6 +50,17 @@ namespace UnityTerminal
         }
         private enum ParseState { Text, Escape, Csi, Osc, OscEscape, String, StringEscape, Charset }
         private readonly List<ScreenCell[]> history = new List<ScreenCell[]>();
+        // Scrollback kept on the main screen. A line never changes once it is in history, so the display state sends
+        // only the lines the receiver does not have yet: HistoryEpoch names the current history (it changes when the
+        // history is cleared) and HistoryEnd counts every line added to it, so (epoch, end) says exactly which lines
+        // a receiver holds (see WriteDisplayState).
+        internal const int HistoryLimit = 2000;
+        // First value of a display state in this format (a host before it wrote the column count, always positive).
+        private const int HistoryFormat = -2;
+        private static int nextEpoch = Environment.TickCount;
+        internal int HistoryEpoch { get; private set; }
+        internal int HistoryEnd { get; private set; }
+        private void ClearHistory() { history.Clear(); HistoryEpoch = System.Threading.Interlocked.Increment(ref nextEpoch); HistoryEnd = 0; }
         private readonly StringBuilder sequence = new StringBuilder();
         private Page primary;
         private Page alternate;
@@ -140,6 +151,7 @@ namespace UnityTerminal
             Rows = rows;
             primary = NewPage();
             page = primary;
+            ClearHistory();
             CursorVisible = true;
         }
 
@@ -292,8 +304,8 @@ namespace UnityTerminal
             {
                 if (!Alternate && page.Top == 0 && page.Bottom == Rows - 1)
                 {
-                    history.Add(page.Lines[0]);
-                    if (history.Count > 512) history.RemoveAt(0);
+                    history.Add(page.Lines[0]); HistoryEnd++;
+                    if (history.Count > HistoryLimit) history.RemoveAt(0);
                 }
                 Array.Copy(page.Lines, page.Top + 1, page.Lines, page.Top, page.Bottom - page.Top);
                 page.Lines[page.Bottom] = NewLine();
@@ -401,7 +413,7 @@ namespace UnityTerminal
         }
         private void EraseDisplay(int mode)
         {
-            if (mode == 3) { history.Clear(); return; }
+            if (mode == 3) { ClearHistory(); Version++; return; }
             if (mode == 0 || mode == 1) EraseLine(mode);
             for (int y = 0; y < Rows; y++)
                 if (mode == 2 || (mode == 0 && y > page.Y) || (mode == 1 && y < page.Y)) Fill(page.Lines[y], 0, Columns);
@@ -518,19 +530,43 @@ namespace UnityTerminal
         }
         public void Reset()
         {
-            style = ScreenStyle.Default; primary = NewPage(); page = primary; alternate = null; history.Clear();
+            style = ScreenStyle.Default; primary = NewPage(); page = primary; alternate = null; ClearHistory();
             CursorVisible = true; ApplicationCursor = false; BracketedPaste = false; MouseTracking = 0; SgrMouse = false; originMode = false; autoWrap = true;
             state = ParseState.Text; highSurrogate = '\0'; sequence.Length = 0; LastAlternateText = null; Version++;
         }
         public string GetText() { return PageText(page); }
 
-        internal void WriteDisplayState(BinaryWriter writer)
+        internal void WriteDisplayState(BinaryWriter writer) { WriteDisplayState(writer, 0, -1); }
+
+        // knownEpoch/knownEnd: the history the receiver already holds (HistoryEpoch/HistoryEnd after its last
+        // ReadDisplayState). When it is a prefix of this history only the newer lines are written; otherwise (-1, a
+        // new receiver, a cleared history, lines already dropped from the front) the whole history is.
+        internal void WriteDisplayState(BinaryWriter writer, int knownEpoch, int knownEnd)
+        {
+            writer.Write(HistoryFormat);
+            writer.Write(Columns); writer.Write(Rows); writer.Write(CursorX); writer.Write(CursorY);
+            writer.Write(CursorVisible); writer.Write(CursorShape | (MouseBits() << 8) | (KeyboardFlags << 16)); writer.Write(ApplicationCursor); writer.Write(BracketedPaste); writer.Write(Alternate);
+            writer.Write(Title ?? ""); writer.Write(LastAlternateText ?? "");
+            bool delta = knownEnd >= 0 && knownEpoch == HistoryEpoch && knownEnd <= HistoryEnd && HistoryEnd - knownEnd <= history.Count;
+            int from = delta ? history.Count - (HistoryEnd - knownEnd) : 0;
+            writer.Write(HistoryEpoch); writer.Write(HistoryEnd); writer.Write(history.Count);
+            writer.Write(delta ? knownEnd : -1); writer.Write(history.Count - from);
+            for (int i = from; i < history.Count; i++) WriteLine(writer, history[i]);
+            foreach (ScreenCell[] line in page.Lines) WriteLine(writer, line);
+        }
+
+        // The format an editor before history deltas reads (a host left running when the package goes back to an
+        // earlier version): column count first, the whole history at most LegacyHistoryLimit lines, none on the
+        // alternate screen.
+        internal const int LegacyHistoryLimit = 512;
+        internal void WriteLegacyDisplayState(BinaryWriter writer)
         {
             writer.Write(Columns); writer.Write(Rows); writer.Write(CursorX); writer.Write(CursorY);
             writer.Write(CursorVisible); writer.Write(CursorShape | (MouseBits() << 8) | (KeyboardFlags << 16)); writer.Write(ApplicationCursor); writer.Write(BracketedPaste); writer.Write(Alternate);
             writer.Write(Title ?? ""); writer.Write(LastAlternateText ?? "");
-            writer.Write(HistoryCount);
-            if (!Alternate) foreach (ScreenCell[] line in history) WriteLine(writer, line);
+            int count = Math.Min(HistoryCount, LegacyHistoryLimit);
+            writer.Write(count);
+            for (int i = history.Count - count; i < history.Count; i++) WriteLine(writer, history[i]);
             foreach (ScreenCell[] line in page.Lines) WriteLine(writer, line);
         }
 
@@ -551,26 +587,45 @@ namespace UnityTerminal
             }
         }
 
+        // Reads a state written by WriteDisplayState. A state that adds lines to a history this screen does not
+        // hold (another epoch or end) throws TerminalHistoryMismatchException before anything changes: the
+        // receiver then asks for the whole history again.
         internal void ReadDisplayState(BinaryReader reader)
         {
-            int columns = reader.ReadInt32(), rows = reader.ReadInt32();
-            ValidateSize(columns, rows); Columns = columns; Rows = rows;
+            // A host built before history deltas starts with the column count and sends the whole history as a count
+            // and its lines; that history gets a new epoch here.
+            int first = reader.ReadInt32();
+            bool legacy = first != HistoryFormat;
+            int columns = legacy ? first : reader.ReadInt32(), rows = reader.ReadInt32();
+            ValidateSize(columns, rows);
             int x = reader.ReadInt32(), y = reader.ReadInt32();
             if (x < 0 || x >= columns || y < 0 || y >= rows) throw new InvalidDataException("Invalid terminal cursor.");
-            CursorVisible = reader.ReadBoolean();
+            bool cursorVisible = reader.ReadBoolean();
             int shape = reader.ReadInt32();
+            bool applicationCursor = reader.ReadBoolean(), bracketedPaste = reader.ReadBoolean(), isAlternate = reader.ReadBoolean();
+            string title = reader.ReadString(), lastAlternateText = reader.ReadString();
+            int epoch, end, count, baseEnd, sent;
+            if (legacy) { count = sent = reader.ReadInt32(); baseEnd = -1; end = Math.Max(0, count); epoch = System.Threading.Interlocked.Increment(ref nextEpoch); }
+            else { epoch = reader.ReadInt32(); end = reader.ReadInt32(); count = reader.ReadInt32(); baseEnd = reader.ReadInt32(); sent = reader.ReadInt32(); }
+            if (count < 0 || count > HistoryLimit || end < count || sent < 0 || sent > count || (baseEnd < 0 && sent != count) ||
+                (baseEnd >= 0 && baseEnd + sent != end)) throw new InvalidDataException("Invalid terminal history.");
+            if (baseEnd >= 0 && (epoch != HistoryEpoch || baseEnd != HistoryEnd || history.Count + sent < count))
+                throw new TerminalHistoryMismatchException();
+            var added = new ScreenCell[sent][];
+            for (int i = 0; i < sent; i++) added[i] = ReadLine(reader);
+            var lines = new ScreenCell[rows][];
+            for (int i = 0; i < rows; i++) lines[i] = ReadLine(reader);
+            if (baseEnd < 0) history.Clear();
+            history.AddRange(added);
+            if (history.Count > count) history.RemoveRange(0, history.Count - count);
+            HistoryEpoch = epoch; HistoryEnd = end;
+            Columns = columns; Rows = rows; CursorVisible = cursorVisible;
             CursorShape = shape & 0xff;
             SetMouseBits((shape >> 8) & 0xff);
-            int keyboardFlags = (shape >> 16) & 31;
-            ApplicationCursor = reader.ReadBoolean(); BracketedPaste = reader.ReadBoolean(); bool isAlternate = reader.ReadBoolean();
-            Title = reader.ReadString(); LastAlternateText = reader.ReadString();
-            int count = reader.ReadInt32();
-            if (count < 0 || count > 512 || (isAlternate && count != 0)) throw new InvalidDataException("Invalid terminal history.");
-            history.Clear();
-            for (int i = 0; i < count; i++) history.Add(ReadLine(reader));
+            ApplicationCursor = applicationCursor; BracketedPaste = bracketedPaste; Title = title; LastAlternateText = lastAlternateText;
             primary = NewPage(); alternate = isAlternate ? NewPage() : null; page = isAlternate ? alternate : primary;
-            for (int i = 0; i < rows; i++) page.Lines[i] = ReadLine(reader);
-            page.X = x; page.Y = y; page.KeyboardFlags = keyboardFlags; Version++;
+            for (int i = 0; i < rows; i++) page.Lines[i] = lines[i];
+            page.X = x; page.Y = y; page.KeyboardFlags = (shape >> 16) & 31; Version++;
         }
 
         private static ScreenCell[] ReadLine(BinaryReader reader)
@@ -613,5 +668,10 @@ namespace UnityTerminal
             return result.ToString().TrimEnd();
         }
         private static int Clamp(int value, int min, int max) { return Math.Max(min, Math.Min(value, max)); }
+    }
+    // A display state adds lines to a history the receiving screen does not hold; it needs the whole history again.
+    internal sealed class TerminalHistoryMismatchException : IOException
+    {
+        public TerminalHistoryMismatchException() : base("Terminal history is out of sync.") { }
     }
 }

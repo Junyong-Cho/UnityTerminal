@@ -31,14 +31,14 @@ namespace UnityTerminal.Tests
                         bool warmed = false;
                         while (!warmed)
                         {
-                            int buffer, screen; string id;
+                            int buffer, screen, historyEpoch, historyEnd; string id;
                             List<HostCommand> commands;
-                            using (var reader = TerminalHostProtocol.ReadFrame(server)) commands = TerminalHostProtocol.ReadCommands(reader, out buffer, out screen, out id);
+                            using (var reader = TerminalHostProtocol.ReadFrame(server)) commands = TerminalHostProtocol.ReadCommands(reader, out buffer, out screen, out id, out historyEpoch, out historyEnd);
                             foreach (HostCommand command in commands) { acknowledged = command.Sequence; warmed = true; }
                             TerminalHostProtocol.WriteFrame(server, delegate(BinaryWriter writer)
                             { TerminalHostProtocol.WriteState(writer, new HostState { HostPid = pid, HostStartTicks = startTicks, Acknowledged = acknowledged }); });
                         }
-                        using (var reader = TerminalHostProtocol.ReadFrame(server)) { int b, s; string id; TerminalHostProtocol.ReadCommands(reader, out b, out s, out id); }
+                        using (var reader = TerminalHostProtocol.ReadFrame(server)) { int b, s, e, n; string id; TerminalHostProtocol.ReadCommands(reader, out b, out s, out id, out e, out n); }
                         stalled.Set();
                         release.WaitOne(10000); // From here on the host never answers.
                     }

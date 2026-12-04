@@ -80,7 +80,7 @@ namespace UnityTerminal.Tests
                 using (var pipe = new NamedPipeClientStream(".", resume.PipeName, PipeDirection.InOut))
                 {
                     pipe.Connect(3000);
-                    TerminalHostProtocol.WriteFrame(pipe, writer => TerminalHostProtocol.WriteCommands(writer, -1, -1, "", new List<HostCommand> { uncertain }));
+                    TerminalHostProtocol.WriteFrame(pipe, writer => TerminalHostProtocol.WriteCommands(writer, -1, -1, "", 0, -1, new List<HostCommand> { uncertain }));
                     // Drop the connection without reading its acknowledgment, like an unloading domain.
                 }
                 resume.Pending.Add(uncertain);
@@ -98,7 +98,7 @@ namespace UnityTerminal.Tests
                 resume = client.Detach(); Thread.Sleep(1500);
                 client = new TerminalHostConnection(resume, true); WaitReady(client);
                 WaitScreen(client, floodId, screen, "FLOOD-99999-");
-                Require(screen.HistoryCount <= 512, "Host history is unbounded");
+                Require(screen.HistoryCount <= TerminalScreen.HistoryLimit, "Host history is unbounded");
                 Console.WriteLine("PASS: the host drains high-volume output while the Unity transport is absent");
             }
             finally { if (client != null) client.Dispose(); }

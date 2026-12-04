@@ -60,7 +60,7 @@ namespace UnityTerminal
             private bool primaryExited, appExited;
             private int primaryExitCode, appExitCode;
             private long acknowledged;
-            private int encodedBufferVersion = -1, encodedScreenVersion = -1;
+            private int encodedBufferVersion = -1, encodedScreenVersion = -1, encodedScreenEpoch, encodedScreenEnd = -2;
             private byte[] encodedBuffer, encodedScreen;
             // Diagnostics for Tools > Unity Terminal > Capture Diagnostics. Unity asks through a request file
             // (not a protocol command): an older host would treat an unknown command as a transport failure,
@@ -147,10 +147,10 @@ namespace UnityTerminal
                             connected.WaitForConnection();
                             while (!stopping && connected.IsConnected)
                             {
-                                int knownBuffer, knownScreen; string knownApp;
+                                int knownBuffer, knownScreen, knownEpoch, knownEnd; string knownApp;
                                 List<HostCommand> commands;
                                 using (var reader = TerminalHostProtocol.ReadFrame(connected))
-                                    commands = TerminalHostProtocol.ReadCommands(reader, out knownBuffer, out knownScreen, out knownApp);
+                                    commands = TerminalHostProtocol.ReadCommands(reader, out knownBuffer, out knownScreen, out knownApp, out knownEpoch, out knownEnd);
                                 HostState state;
                                 bool shutdown;
                                 lock (gate)
@@ -167,7 +167,7 @@ namespace UnityTerminal
                                         if (command.Kind == HostCommandKind.Shutdown) shutdown = true;
                                     }
                                     Pump();
-                                    state = Snapshot(knownBuffer, knownScreen, knownApp);
+                                    state = Snapshot(knownBuffer, knownScreen, knownApp, knownEpoch, knownEnd);
                                 }
                                 TerminalHostProtocol.WriteFrame(connected, writer => TerminalHostProtocol.WriteState(writer, state));
                                 Interlocked.Exchange(ref lastFrameTicks, DateTime.UtcNow.Ticks);
@@ -249,7 +249,7 @@ namespace UnityTerminal
                     return WorkingDirectory;
                 }
             }
-            private HostState Snapshot(int knownBuffer, int knownScreen, string knownApp)
+            private HostState Snapshot(int knownBuffer, int knownScreen, string knownApp, int knownEpoch, int knownEnd)
             {
                 var state = new HostState { HostPid = hostPid, HostStartTicks = hostStart, PrimaryPid = primary == null ? 0 : primary.ProcessId,
                     InteractivePid = interactive == null ? 0 : interactive.ProcessId, Acknowledged = acknowledged,
@@ -263,8 +263,19 @@ namespace UnityTerminal
                 }
                 if (screen != null && (knownApp != appId || knownScreen != screen.Version))
                 {
-                    if (encodedScreenVersion != screen.Version) { encodedScreen = TerminalHostProtocol.Encode(screen.WriteDisplayState); encodedScreenVersion = screen.Version; }
+                    // Only history lines the client lacks are sent; another app's screen starts the client from nothing.
+                    if (knownApp != appId && knownEnd != TerminalHostProtocol.LegacyClient) knownEnd = -1;
+                    if (encodedScreenVersion != screen.Version || encodedScreenEpoch != knownEpoch || encodedScreenEnd != knownEnd)
+                    {
+                        int epoch = knownEpoch, end = knownEnd;
+                        // An editor before history deltas (the package went back while this host kept running)
+                        // reads only the earlier format.
+                        if (end == TerminalHostProtocol.LegacyClient) encodedScreen = TerminalHostProtocol.Encode(screen.WriteLegacyDisplayState);
+                        else encodedScreen = TerminalHostProtocol.Encode(writer => screen.WriteDisplayState(writer, epoch, end));
+                        encodedScreenVersion = screen.Version; encodedScreenEpoch = knownEpoch; encodedScreenEnd = knownEnd;
+                    }
                     state.Screen = encodedScreen;
+                    state.ScreenHistoryEpoch = screen.HistoryEpoch; state.ScreenHistoryEnd = screen.HistoryEnd;
                 }
                 return state;
             }

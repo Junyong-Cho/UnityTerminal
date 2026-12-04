@@ -23,6 +23,7 @@ namespace UnityTerminal.Tests
             Check("prefixed CSI m is not SGR and erased cells are not underlined", PrefixedSgrAndErase);
             Check("prefixed CSI s / CSI u do not save or restore the cursor", PrefixedSaveRestoreCursor);
             Check("kitty keyboard flags: push, pop, set, query, display state and Shift+Enter", KittyKeyboard);
+            Check("display state sends only new scrollback lines and resyncs a mismatched history", HistoryDelta);
             Check("keyboard encoding, paste and Codex command detection", Keyboard);
             Check("WSL prompts use ConPTY while commands and management stay in PowerShell", WslCommands);
             if (native)
@@ -87,7 +88,7 @@ namespace UnityTerminal.Tests
             Assert(screen.Columns == 8 && screen.Rows == 3 && screen.CursorY < 3, "Resize left invalid cursor bounds");
             screen.Reset();
             screen.Feed(new string('\n', 10000));
-            Assert(screen.HistoryCount == 512, "Scrollback was not bounded");
+            Assert(screen.HistoryCount == TerminalScreen.HistoryLimit && TerminalScreen.HistoryLimit == 2000, "Scrollback was not bounded");
         }
         // Claude Code sends xterm modifyOtherKeys (CSI > 4 ; 2 m / CSI > 4 m). Read as SGR they turned on
         // underline, and every blank that was erased afterwards showed an underline.
@@ -135,6 +136,146 @@ namespace UnityTerminal.Tests
 
         // Claude asks CSI ? u, pushes flag 1 and pops it at exit; while it is set, Shift+Enter must be CSI 13 ; 2 u
         // (the Win32 input sequence reaches such an app as a plain CR through ConPTY).
+        // The host sends the window only scrollback lines it does not have yet (TerminalScreen.WriteDisplayState with
+        // the receiver's HistoryEpoch/HistoryEnd); anything else gets the whole history.
+        private static byte[] Transfer(TerminalScreen source, TerminalScreen target, int epoch, int end)
+        {
+            var stream = new System.IO.MemoryStream();
+            source.WriteDisplayState(new System.IO.BinaryWriter(stream), epoch, end);
+            byte[] bytes = stream.ToArray();
+            target.ReadDisplayState(new System.IO.BinaryReader(new System.IO.MemoryStream(bytes)));
+            return bytes;
+        }
+        private static void SameHistory(TerminalScreen expected, TerminalScreen actual, string context)
+        {
+            Assert(expected.HistoryCount == actual.HistoryCount, context + ": history " + actual.HistoryCount + " lines, expected " + expected.HistoryCount);
+            Assert(expected.HistoryEpoch == actual.HistoryEpoch && expected.HistoryEnd == actual.HistoryEnd, context + ": history position differs");
+            for (int i = 1; i <= expected.HistoryCount; i++)
+                Equal(TerminalScreen.LineText(expected.GetLine(0, i)), TerminalScreen.LineText(actual.GetLine(0, i)));
+            Equal(expected.GetText(), actual.GetText());
+        }
+        private static void HistoryDelta()
+        {
+            var host = new TerminalScreen(40, 5);
+            var window = new TerminalScreen(40, 5);
+            var text = new StringBuilder();
+            for (int i = 0; i < 2600; i++) text.Append("line ").Append(i).Append("\r\n");
+            host.Feed(text.ToString());
+            Assert(host.HistoryCount == TerminalScreen.HistoryLimit, "history was not bounded at the limit");
+            int full = Transfer(host, window, window.HistoryEpoch, -1).Length;
+            SameHistory(host, window, "first full state");
+            host.Feed("next 1\r\nnext 2\r\nnext 3\r\n");
+            int delta = Transfer(host, window, window.HistoryEpoch, window.HistoryEnd).Length;
+            SameHistory(host, window, "delta");
+            Assert(delta * 20 < full, "delta state was not small: " + delta + " of " + full + " bytes");
+            // Nothing new: only the visible page.
+            Assert(Transfer(host, window, window.HistoryEpoch, window.HistoryEnd).Length <= delta, "unchanged history was sent again");
+            SameHistory(host, window, "no new lines");
+            // A screen that does not hold that history refuses the delta and stays as it was.
+            var stranger = new TerminalScreen(40, 5);
+            stranger.Feed("own text");
+            var stream = new System.IO.MemoryStream();
+            host.Feed("more\r\n");
+            host.WriteDisplayState(new System.IO.BinaryWriter(stream), window.HistoryEpoch, window.HistoryEnd);
+            bool refused = false;
+            try { stranger.ReadDisplayState(new System.IO.BinaryReader(new System.IO.MemoryStream(stream.ToArray()))); }
+            catch (TerminalHistoryMismatchException) { refused = true; }
+            Assert(refused && stranger.GetText().Contains("own text") && stranger.HistoryCount == 0, "a mismatched delta changed the screen");
+            // A receiver so far behind that its lines left the history gets all of it.
+            window = new TerminalScreen(40, 5);
+            Transfer(host, window, window.HistoryEpoch, -1);
+            int epoch = window.HistoryEpoch, end = window.HistoryEnd;
+            var burst = new StringBuilder();
+            for (int i = 0; i < 2100; i++) burst.Append("burst ").Append(i).Append("\r\n");
+            host.Feed(burst.ToString());
+            Transfer(host, window, epoch, end);
+            SameHistory(host, window, "receiver behind the history");
+            // The alternate screen keeps the main history; lines added after it come as a delta.
+            host.Feed("\x1b[?1049hfull screen app");
+            Transfer(host, window, window.HistoryEpoch, window.HistoryEnd);
+            Assert(window.Alternate && window.HistoryCount == 0 && window.GetText().Contains("full screen app"), "alternate screen state");
+            host.Feed("\x1b[?1049lafter 1\r\nafter 2\r\nafter 3\r\nafter 4\r\nafter 5\r\nafter 6\r\n");
+            delta = Transfer(host, window, window.HistoryEpoch, window.HistoryEnd).Length;
+            SameHistory(host, window, "after the alternate screen");
+            Assert(delta * 20 < full, "returning from the alternate screen resent the history");
+            // Clearing the scrollback (CSI 3 J) starts a new history.
+            int before = window.HistoryEpoch;
+            host.Feed("\x1b[3J");
+            Transfer(host, window, window.HistoryEpoch, window.HistoryEnd);
+            Assert(window.HistoryCount == 0 && window.HistoryEpoch != before, "cleared scrollback was kept");
+            host.Feed("x\r\ny\r\nz\r\nw\r\nv\r\nu\r\n");
+            Transfer(host, window, window.HistoryEpoch, window.HistoryEnd);
+            SameHistory(host, window, "after clearing");
+            // Reset (a new app) also starts a new history.
+            host.Reset(); host.Feed("fresh");
+            Transfer(host, window, window.HistoryEpoch, window.HistoryEnd);
+            SameHistory(host, window, "after reset");
+            LegacyHost();
+        }
+        // A host started before history deltas keeps running after an editor update: the editor reads its whole-history
+        // screen states, and messages without the new trailing fields keep their old meaning in both directions.
+        private static void LegacyHost()
+        {
+            var writeLine = typeof(TerminalScreen).GetMethod("WriteLine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var source = new TerminalScreen(10, 2);
+            source.Feed("old 1\r\nold 2\r\nold 3\r\nnow");
+            var stream = new System.IO.MemoryStream();
+            var writer = new System.IO.BinaryWriter(stream);
+            writer.Write(10); writer.Write(2); writer.Write(3); writer.Write(1);
+            writer.Write(true); writer.Write(2 | (1 << 16)); writer.Write(false); writer.Write(true); writer.Write(false);
+            writer.Write("old title"); writer.Write("");
+            writer.Write(2);
+            writer.Flush();
+            for (int i = 2; i >= 1; i--) writeLine.Invoke(null, new object[] { writer, source.GetLine(0, i) });
+            for (int y = 0; y < 2; y++) writeLine.Invoke(null, new object[] { writer, source.GetLine(y, 0) });
+            writer.Flush();
+            var window = new TerminalScreen(10, 2);
+            window.ReadDisplayState(new System.IO.BinaryReader(new System.IO.MemoryStream(stream.ToArray())));
+            Assert(window.HistoryCount == 2 && window.Title == "old title" && window.CursorShape == 2 && window.KeyboardFlags == 1 && window.BracketedPaste,
+                "an old host's screen state was not read");
+            for (int i = 1; i <= 2; i++) Equal(TerminalScreen.LineText(source.GetLine(0, i)), TerminalScreen.LineText(window.GetLine(0, i)));
+            Equal(source.GetText(), window.GetText());
+            // Commands from an editor before history deltas: no known history (send all of it).
+            stream = new System.IO.MemoryStream(); writer = new System.IO.BinaryWriter(stream);
+            writer.Write(1); writer.Write(2); writer.Write("app"); writer.Write(0); writer.Flush();
+            int buffer, screen, epoch, end; string id;
+            TerminalHostProtocol.ReadCommands(new System.IO.BinaryReader(new System.IO.MemoryStream(stream.ToArray())), out buffer, out screen, out id, out epoch, out end);
+            Assert(buffer == 1 && screen == 2 && id == "app" && end == TerminalHostProtocol.LegacyClient, "old commands were not marked as an earlier editor");
+            // Such an editor gets the earlier format: column count first, at most 512 history lines (the last ones).
+            var big = new TerminalScreen(20, 3);
+            var lines = new StringBuilder();
+            for (int i = 0; i < 900; i++) lines.Append("row ").Append(i).Append("\r\n");
+            big.Feed(lines.ToString() + "\x1b[>1u");
+            stream = new System.IO.MemoryStream();
+            big.WriteLegacyDisplayState(new System.IO.BinaryWriter(stream));
+            byte[] legacy = stream.ToArray();
+            Assert(BitConverter.ToInt32(legacy, 0) == 20, "the earlier format must start with the column count");
+            var earlier = new TerminalScreen(20, 3);
+            earlier.ReadDisplayState(new System.IO.BinaryReader(new System.IO.MemoryStream(legacy)));
+            Assert(earlier.HistoryCount == TerminalScreen.LegacyHistoryLimit && earlier.KeyboardFlags == 1, "the earlier format did not keep the last 512 lines and the modes");
+            for (int i = 1; i <= TerminalScreen.LegacyHistoryLimit; i++)
+                Equal(TerminalScreen.LineText(big.GetLine(0, i)), TerminalScreen.LineText(earlier.GetLine(0, i)));
+            Equal(big.GetText(), earlier.GetText());
+            big.Feed("\x1b[?1049halt");
+            stream = new System.IO.MemoryStream();
+            big.WriteLegacyDisplayState(new System.IO.BinaryWriter(stream));
+            earlier.ReadDisplayState(new System.IO.BinaryReader(new System.IO.MemoryStream(stream.ToArray())));
+            Assert(earlier.Alternate && earlier.HistoryCount == 0 && earlier.GetText().Contains("alt"), "the earlier format on the alternate screen");
+            stream = new System.IO.MemoryStream();
+            TerminalHostProtocol.WriteCommands(new System.IO.BinaryWriter(stream), 1, 2, "app", 7, 9, new System.Collections.Generic.List<HostCommand>());
+            TerminalHostProtocol.ReadCommands(new System.IO.BinaryReader(new System.IO.MemoryStream(stream.ToArray())), out buffer, out screen, out id, out epoch, out end);
+            Assert(epoch == 7 && end == 9, "known history was not sent");
+            // State from a host before history deltas: no position (the editor asks for the whole history).
+            var state = new HostState { HostPid = 5, InteractiveId = "app", Screen = new byte[] { 1, 2 }, ScreenHistoryEpoch = 3, ScreenHistoryEnd = 4 };
+            stream = new System.IO.MemoryStream();
+            TerminalHostProtocol.WriteState(new System.IO.BinaryWriter(stream), state);
+            HostState read = TerminalHostProtocol.ReadState(new System.IO.BinaryReader(new System.IO.MemoryStream(stream.ToArray())));
+            Assert(read.ScreenHistoryEpoch == 3 && read.ScreenHistoryEnd == 4 && read.Screen.Length == 2, "history position was not sent");
+            byte[] old = stream.ToArray(); Array.Resize(ref old, old.Length - 8);
+            read = TerminalHostProtocol.ReadState(new System.IO.BinaryReader(new System.IO.MemoryStream(old)));
+            Assert(read.HostPid == 5 && read.Screen.Length == 2 && read.ScreenHistoryEnd == -1, "an old host's state was misread");
+        }
+
         private static void KittyKeyboard()
         {
             var screen = new TerminalScreen(20, 5);
