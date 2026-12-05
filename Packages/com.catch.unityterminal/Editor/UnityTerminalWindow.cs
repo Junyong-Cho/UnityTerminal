@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.RegularExpressions;
 using UnityEngine;
 using UnityEditor;
 using UnityEditor.ShortcutManagement;
@@ -531,10 +532,71 @@ namespace UnityTerminal
             if (interactiveSession != null && !interactiveSession.TrySend(text, out error)) interactiveView.ShowError(error);
         }
 
+        // The shell prompt's folder, read from the cursor line ("PS C:\path>") like the classic input line reads its
+        // output. Kept while an app runs, so the Explorer menu still offers the folder the app started in.
+        // A prompt (or the command typed after it) longer than the terminal is wide continues on the next rows, so
+        // the reader looks up from the cursor row for the row starting "PS C:\" and joins the rows from there. Rows
+        // before the cursor row are full, so they are joined untrimmed (a space at a row end belongs to the path).
+        private const int PromptRowsLimit = 8;
+        private void ReadPromptDirectory()
+        {
+            int cursor = interactiveScreen.CursorY;
+            for (int start = cursor; start >= cursor - PromptRowsLimit && start > -interactiveScreen.HistoryCount - 1; start--)
+            {
+                if (!Regex.IsMatch(RowText(start, true), @"^PS [a-zA-Z]:[\\/]")) continue;
+                // A wide glyph (Korean, CJK) that meets a row's last cell moves to the next row and leaves that cell
+                // blank, and the screen cannot tell that blank from a real space. Where a row ends blank before a
+                // row starting with a wide glyph, both readings are tried (without the blank first) and the one
+                // naming an existing folder wins.
+                var parts = new List<string>();
+                var optional = new List<int>(); // parts that may end with the blank
+                for (int row = start; row <= cursor; row++)
+                {
+                    string text = RowText(row, row == cursor);
+                    if (row < cursor && text.EndsWith(" ") && StartsWide(row + 1) && optional.Count < 4)
+                    { text = text.Substring(0, text.Length - 1); optional.Add(parts.Count); }
+                    parts.Add(text);
+                }
+                for (int mask = 0; mask < 1 << optional.Count; mask++)
+                {
+                    var joined = new StringBuilder();
+                    for (int i = 0; i < parts.Count; i++)
+                    {
+                        joined.Append(parts[i]);
+                        int bit = optional.IndexOf(i);
+                        if (bit >= 0 && (mask & 1 << bit) != 0) joined.Append(' ');
+                    }
+                    string line = joined.ToString();
+                    int end = line.IndexOf('>');
+                    if (end < 0) return; // the prompt is still being written
+                    string prompt = line.Substring(0, end + 1);
+                    if (prompt.Trim() == "PS " + currentWorkingDirectory + ">") return; // unchanged: skip the disk check
+                    string directory;
+                    if (PathCompletion.TryReadWorkingDirectory(prompt, out directory)) { currentWorkingDirectory = directory; return; }
+                }
+                return;
+            }
+        }
+
+        private bool StartsWide(int visibleRow)
+        {
+            ScreenCell[] line = interactiveScreen.GetLine(visibleRow);
+            return line.Length > 0 && line[0].Width == 2;
+        }
+
+        // visibleRow below 0 reads the history (TerminalScreen.GetLine).
+        private string RowText(int visibleRow, bool trim)
+        {
+            var text = new StringBuilder();
+            foreach (ScreenCell cell in interactiveScreen.GetLine(visibleRow)) if (cell.Width != 0) text.Append(cell.Text ?? " ");
+            return trim ? text.ToString().TrimEnd() : text.ToString();
+        }
+
         private void UpdateInteractive()
         {
             bool changed = interactiveSession.ApplyScreen(interactiveScreen);
             if (changed) lastScreenChangeUtc = DateTime.UtcNow;
+            if (changed && IsShellPrompt && !interactiveScreen.Alternate) ReadPromptDirectory();
             if (changed && pendingInteractiveView != null)
             {
                 interactiveView.RestoreState(pendingInteractiveView); pendingInteractiveView = null;
@@ -815,6 +877,20 @@ namespace UnityTerminal
 
         private static readonly GUIContent AutoScrollContent = new GUIContent("AutoScroll");
         private static readonly GUIContent ViewMenuContent = new GUIContent("View", "Font size and new tab (AutoScroll too with the classic input line)");
+        // A folder icon keeps the button narrow enough that adding it does not fold the toolbar sooner than needed.
+        [NonSerialized] private GUIContent explorerContent;
+        private GUIContent ExplorerContent
+        {
+            get
+            {
+                if (explorerContent == null)
+                {
+                    Texture icon = EditorGUIUtility.IconContent("Folder Icon").image;
+                    explorerContent = icon != null ? new GUIContent(icon, "Open a folder in File Explorer") : new GUIContent("Explorer", "Open a folder in File Explorer");
+                }
+                return explorerContent;
+            }
+        }
         [NonSerialized] private GUIStyle toolbarLabelStyle;
 
         private void DrawToolbar()
@@ -826,7 +902,8 @@ namespace UnityTerminal
             // 0: no AutoScroll button (shell prompt, or an app running from the classic input line).
             float autoScrollWidth = autoScrollShown ? EditorStyles.toolbarButton.CalcSize(AutoScrollContent).x : 0;
             float viewMenuWidth = EditorStyles.toolbarDropDown.CalcSize(ViewMenuContent).x;
-            TerminalToolbarLayout layout = TerminalToolbarLayout.Compute(position.width, autoScrollWidth, viewMenuWidth);
+            float explorerWidth = ExplorerContent.image != null ? TerminalToolbarLayout.ExplorerIconWidth : EditorStyles.toolbarButton.CalcSize(ExplorerContent).x;
+            TerminalToolbarLayout layout = TerminalToolbarLayout.Compute(position.width, autoScrollWidth, explorerWidth, viewMenuWidth);
 
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
 
@@ -866,7 +943,15 @@ namespace UnityTerminal
                     bool newAutoScroll = GUILayout.Toggle(autoScroll, AutoScrollContent, EditorStyles.toolbarButton, GUILayout.Width(autoScrollWidth));
                     if (newAutoScroll != autoScroll) SetAutoScroll(newAutoScroll);
                 }
+                GUILayout.Space(TerminalToolbarLayout.Gap);
             }
+
+            // File Explorer: a folder tree from the project folder (FolderBrowserPopup), starting at the shell's
+            // folder; Open shows the chosen one. Shown in narrow windows too, after the View menu.
+            Rect explorerRect = GUILayoutUtility.GetRect(ExplorerContent, EditorStyles.toolbarButton, GUILayout.Width(explorerWidth));
+            if (GUI.Button(explorerRect, ExplorerContent, EditorStyles.toolbarButton))
+                PopupWindow.Show(explorerRect, new FolderBrowserPopup(Path.GetFullPath(Path.Combine(Application.dataPath, "..")),
+                    currentWorkingDirectory, OpenInExplorer));
 
             GUILayout.FlexibleSpace();
 
@@ -913,6 +998,20 @@ namespace UnityTerminal
             menu.AddSeparator("");
             menu.AddItem(new GUIContent("New Tab"), false, () => OpenNewTab(this)); // the "+" button of the full toolbar
             menu.DropDown(anchor);
+        }
+
+        // Opens the folder itself (EditorUtility.RevealInFinder would open its parent with it selected).
+        private static void OpenInExplorer(string path)
+        {
+            try
+            {
+                path = Path.GetFullPath(path);
+                if (!Directory.Exists(path)) throw new DirectoryNotFoundException(path);
+                if (Application.platform == RuntimePlatform.WindowsEditor)
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = false });
+                else EditorUtility.RevealInFinder(path);
+            }
+            catch (Exception ex) { UnityEngine.Debug.LogWarning("[Terminal] Could not open the folder: " + ex.Message); }
         }
 
         // Font size and AutoScroll are shared by all terminal tabs: a change applies to every open one.
