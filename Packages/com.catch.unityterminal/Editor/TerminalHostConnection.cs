@@ -67,7 +67,9 @@ namespace UnityTerminal
                 if (enabled && stopping) enabled = false;
                 if (highResolutionTimer == enabled) return;
                 highResolutionTimer = enabled;
+#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
                 if (enabled) timeBeginPeriod(1); else timeEndPeriod(1);
+#endif
             }
         }
 
@@ -78,8 +80,11 @@ namespace UnityTerminal
             if (stopping || RecentlyActive == false) SetHighResolutionTimer(false);
         }
 
+#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
+        // Windows waits round up to the 15.6 ms system tick unless the timer resolution is raised.
         [System.Runtime.InteropServices.DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint period);
         [System.Runtime.InteropServices.DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint period);
+#endif
 
         // Diagnostics only: when the last request/response with the host finished, and reconnects so far.
         private DateTime lastExchangeUtc;
@@ -281,14 +286,23 @@ namespace UnityTerminal
             }
             if (inFlight.Count == 0 && pending.Count == 0) drained.Set();
         }
+        private static ProcessStartInfo HostBuildStart(HostResumeInfo info)
+        {
+#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
+            return new ProcessStartInfo("powershell.exe", "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+                TerminalPlatform.QuoteArgument(info.BuildScript) + " -OutputPath " + TerminalPlatform.QuoteArgument(info.HostExecutable))
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = info.Directory };
+#else
+            throw new PlatformNotSupportedException("The terminal host build is not available on this operating system.");
+#endif
+        }
+
         private void EnsureHost()
         {
             if (!File.Exists(info.HostExecutable))
             {
-                var start = new ProcessStartInfo("powershell.exe", "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
-                    ConPtySession.QuoteArgument(info.BuildScript) + " -OutputPath " + ConPtySession.QuoteArgument(info.HostExecutable))
-                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = info.Directory };
+                ProcessStartInfo start = HostBuildStart(info);
                 Process build;
                 lock (gate)
                 {
@@ -310,8 +324,8 @@ namespace UnityTerminal
             lock (gate)
             {
                 if (stopping) return;
-                string arguments = ConPtySession.QuoteArgument(info.PipeName) + " " + info.OwnerPid + " " + info.OwnerStartTicks + " " +
-                    ConPtySession.QuoteArgument(info.ShellExecutable) + " " + ConPtySession.QuoteArgument(info.ShellId) + " " + ConPtySession.QuoteArgument(info.Directory);
+                string arguments = TerminalPlatform.QuoteArgument(info.PipeName) + " " + info.OwnerPid + " " + info.OwnerStartTicks + " " +
+                    TerminalPlatform.QuoteArgument(info.ShellExecutable) + " " + TerminalPlatform.QuoteArgument(info.ShellId) + " " + TerminalPlatform.QuoteArgument(info.Directory);
                 using (var host = Process.Start(new ProcessStartInfo(info.HostExecutable, arguments) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = info.Directory }))
                 {
                     info.HostPid = host.Id;
@@ -369,12 +383,16 @@ namespace UnityTerminal
         {
             try
             {
+#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
                 using (var killer = Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F")
                     { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }))
                 {
                     var output = killer.StandardOutput.ReadToEndAsync(); var error = killer.StandardError.ReadToEndAsync();
                     if (!killer.WaitForExit(2000)) killer.Kill();
                 }
+#else
+                using (var process = Process.GetProcessById(pid)) process.Kill();
+#endif
             }
             catch (System.ComponentModel.Win32Exception) { }
         }

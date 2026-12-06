@@ -7,7 +7,7 @@ try {
     $probe = Join-Path $fixture 'ConsoleProbe.exe'
     Add-Type -Path (Join-Path $PSScriptRoot 'ConsoleProbe.cs') -OutputAssembly $probe -OutputType ConsoleApplication
     $editor = Join-Path $PSScriptRoot '../Editor'
-    $sources = @('ShellCatalog.cs', 'ShellSession.cs', 'ConPtySession.cs', 'TerminalScreen.cs', 'TerminalBuffer.cs', 'AnsiParser.cs', 'TerminalHostProtocol.cs', 'TerminalHostConnection.cs') |
+    $sources = @('ShellCatalog.cs', 'ShellSession.cs', 'TerminalPlatform.cs', 'ConPtySession.cs', 'TerminalScreen.cs', 'TerminalBuffer.cs', 'AnsiParser.cs', 'TerminalHostProtocol.cs', 'TerminalHostConnection.cs') |
         ForEach-Object { Join-Path $editor $_ }
     $sources += Join-Path $PSScriptRoot 'HostPersistenceTests.cs'
     $sources += Join-Path $PSScriptRoot 'ConnectionTimerTests.cs'

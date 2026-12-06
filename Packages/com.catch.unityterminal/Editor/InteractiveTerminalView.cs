@@ -892,16 +892,23 @@ namespace UnityTerminal
             if (forwardedButton >= 0 && !bounds.Contains(forwardedPosition) && !ButtonHeld(forwardedUnityButton)) EndForwardedGesture(true);
         }
 
+#if UNITY_EDITOR_WIN
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+#endif
 
+        // Whether the mouse button is physically held. Without a way to ask the system (other than Windows so far)
+        // this answers true, which leaves releases to Unity's own mouse-up events.
         private static bool NativeButtonHeld(int unityButton)
         {
-            if (Application.platform != RuntimePlatform.WindowsEditor) return true;
+#if UNITY_EDITOR_WIN
             // GetAsyncKeyState reads physical buttons; Unity's are logical (swapped for left-handed mice).
             bool swapped = GetSystemMetrics(23) != 0; // SM_SWAPBUTTON
             int key = unityButton == 2 ? 0x04 : (unityButton == 1) != swapped ? 0x02 : 0x01;
             return (GetAsyncKeyState(key) & 0x8000) != 0;
+#else
+            return true;
+#endif
         }
 
         private void ForwardWheel(Event e)

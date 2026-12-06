@@ -52,7 +52,7 @@ PowerShell과 Codex·WSL 세션은 별도의 숨김 호스트 프로세스에서
 
 화면에 표시된 내용이 그대로 들어가므로 공유하기 전에 확인하세요. 파일은 최근 20개만 남깁니다. 호스트 정보는 이 기능이 들어간 버전의 호스트에서만 기록되므로, 업데이트 전에 시작한 세션은 **Restart** 후 사용합니다.
 
-**호스트 빌드 제약:** 호스트는 `Host~/Build-Host.ps1`이 Windows PowerShell 5.1(`powershell.exe`)의 `Add-Type`으로 컴파일합니다. 터미널에서 PowerShell 7을 선택해도 빌드는 항상 5.1로 하며, 이 컴파일러는 **C# 5 문법까지만** 지원합니다. 따라서 호스트와 공유하는 `ShellSession.cs`, `ShellCatalog.cs`, `ConPtySession.cs`, `TerminalScreen.cs`, `TerminalBuffer.cs`, `AnsiParser.cs`, `TerminalHostProtocol.cs`와 `Host~/TerminalSessionHost.cs`에는 문자열 보간(`$"..."`), `?.`·`??=`, `nameof`, 식 본문 멤버, 패턴 매칭 같은 C# 6 이후 문법을 쓰면 안 됩니다. `async`/`await`는 사용할 수 있습니다. Unity 쪽 컴파일은 성공하고 호스트 빌드만 실패하므로, 공유 파일을 고친 뒤에는 터미널 창을 다시 열어 호스트가 새로 빌드되는지 확인합니다. 공유 파일을 추가하거나 빼면 `Build-Host.ps1`의 컴파일 목록과 `Editor/HostedTerminalSession.cs`의 캐시 해시 목록을 **함께** 수정합니다. 해시 목록에서 빠진 파일은 내용이 바뀌어도 캐시된 예전 호스트가 계속 쓰입니다.
+**호스트 빌드 제약:** 호스트는 `Host~/Build-Host.ps1`이 Windows PowerShell 5.1(`powershell.exe`)의 `Add-Type`으로 컴파일합니다. 터미널에서 PowerShell 7을 선택해도 빌드는 항상 5.1로 하며, 이 컴파일러는 **C# 5 문법까지만** 지원합니다. 따라서 호스트와 공유하는 `ShellSession.cs`, `ShellCatalog.cs`, `TerminalPlatform.cs`, `ConPtySession.cs`, `TerminalScreen.cs`, `TerminalBuffer.cs`, `AnsiParser.cs`, `TerminalHostProtocol.cs`와 `Host~/TerminalSessionHost.cs`에는 문자열 보간(`$"..."`), `?.`·`??=`, `nameof`, 식 본문 멤버, 패턴 매칭 같은 C# 6 이후 문법을 쓰면 안 됩니다. `async`/`await`는 사용할 수 있습니다. Unity 쪽 컴파일은 성공하고 호스트 빌드만 실패하므로, 공유 파일을 고친 뒤에는 터미널 창을 다시 열어 호스트가 새로 빌드되는지 확인합니다. 공유 파일을 추가하거나 빼면 `Build-Host.ps1`의 컴파일 목록과 `Editor/HostedTerminalSession.cs`의 캐시 해시 목록을 **함께** 수정합니다. 해시 목록에서 빠진 파일은 내용이 바뀌어도 캐시된 예전 호스트가 계속 쓰입니다.
 
 실제 기능은 `Packages/com.catch.unityterminal/Editor`에 있습니다.
 
@@ -68,7 +68,8 @@ PowerShell과 Codex·WSL 세션은 별도의 숨김 호스트 프로세스에서
 | `TerminalBuffer.cs` | 출력 줄과 스타일 저장, 버퍼 제한, Rich Text 캐시 |
 | `AnsiParser.cs` | 스트림별 ANSI 상태 유지, 색상과 스타일, CRLF 청크 분할 처리 |
 | `PathCompletion.cs` | 커서 위치와 따옴표를 고려한 경로 완성, 프롬프트 경로 인식 |
-| `ConPtySession.cs` | Windows 가상 콘솔, 비동기 입출력 큐, 크기 변경, 프로세스 정리 |
+| `TerminalPlatform.cs` | 운영체제별로 갈리는 지점(가상 콘솔 시작, 프로세스 수명 보호, 명령줄 인수 따옴표)과 컴파일 조건 규칙. 공통 코드는 이 파일을 거쳐 운영체제별 구현을 쓴다 |
+| `ConPtySession.cs` | Windows 가상 콘솔, 비동기 입출력 큐, 크기 변경, 프로세스 정리. Windows에서만 컴파일된다 |
 | `TerminalScreen.cs` | 고정 셀 VT 화면, 커서 이동, 대체 화면, 색상, 터미널 질의 응답 |
 | `TerminalInput.cs` | Codex·WSL 대화형 명령 인식과 터미널 키·붙여넣기 인코딩 |
 | `TerminalComposition.cs` | IME 조합 상태 추적과 조합 확정 키의 중복 전달 방지 |

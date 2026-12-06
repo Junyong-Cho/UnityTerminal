@@ -581,7 +581,7 @@ namespace UnityTerminal.Tests
             Equal("\x1b[200~one\ntwo[201~\x1b[201~", TerminalInput.Paste("one\r\ntwo\x1b[201~", true));
             Assert(TerminalInput.IsCodexCommand("codex") && TerminalInput.IsCodexCommand("codex resume") &&
                 TerminalInput.IsCodexCommand("& 'C:/some folder/codex.exe' --help") && !TerminalInput.IsCodexCommand("echo codex"), "Codex detection is incorrect");
-            Equal("\"a\\\"b\\\\\"", ConPtySession.QuoteArgument("a\"b\\"));
+            Equal("\"a\\\"b\\\\\"", TerminalPlatform.QuoteArgument("a\"b\\"));
         }
 
         private static void WslCommands()

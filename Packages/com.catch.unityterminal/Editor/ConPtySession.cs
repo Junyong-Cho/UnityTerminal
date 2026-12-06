@@ -10,10 +10,12 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
+// Windows only (see TerminalPlatform for the compile conditions); other systems go through TerminalPlatform.
+#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
 namespace UnityTerminal
 {
     // Windows 10 1809+. Each pipe is serviced independently, including during ClosePseudoConsole.
-    internal sealed class ConPtySession : IDisposable
+    internal sealed class ConPtySession : IPseudoConsole
     {
         private readonly object outputLock = new object();
         private readonly object inputLock = new object();
@@ -62,7 +64,7 @@ namespace UnityTerminal
         {
             return ticks == 0 ? "never" : ((now - ticks) / TimeSpan.TicksPerMillisecond) + "ms ago";
         }
-        internal int ProcessId { get; private set; }
+        public int ProcessId { get; private set; }
 
         public static ConPtySession Start(string shellType, string command, string directory, int columns, int rows)
         {
@@ -164,18 +166,7 @@ namespace UnityTerminal
             return Marshal.StringToHGlobalUni(block.ToString());
         }
 
-        internal static string QuoteArgument(string value)
-        {
-            var result = new StringBuilder("\"");
-            int slashes = 0;
-            foreach (char c in value)
-            {
-                if (c == '\\') { slashes++; continue; }
-                result.Append('\\', c == '"' ? slashes * 2 + 1 : slashes).Append(c);
-                slashes = 0;
-            }
-            return result.Append('\\', slashes * 2).Append('"').ToString();
-        }
+        private static string QuoteArgument(string value) { return TerminalPlatform.QuoteArgument(value); }
 
         // A host-owned job also protects the redirected primary shell if the host crashes.
         internal static SafeFileHandle ProtectProcessLifetime(int processId)
@@ -447,3 +438,4 @@ namespace UnityTerminal
         [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
     }
 }
+#endif

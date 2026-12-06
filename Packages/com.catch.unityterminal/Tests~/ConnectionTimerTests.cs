@@ -14,6 +14,12 @@ namespace UnityTerminal.Tests
     {
         public static void Run(string directory)
         {
+            // The state checks below pass even if the Windows timer calls were compiled out (a wrong platform
+            // condition): check that this Windows build declares them.
+            var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            if (typeof(TerminalHostConnection).GetMethod("timeBeginPeriod", flags) == null || typeof(TerminalHostConnection).GetMethod("timeEndPeriod", flags) == null)
+                throw new Exception("FAIL: the Windows timer calls (winmm timeBeginPeriod/timeEndPeriod) are not compiled into this Windows build");
+            Console.WriteLine("PASS: the Windows build includes the winmm timer calls");
             string name = "UnityTerminal.TimerTest." + Guid.NewGuid().ToString("N");
             var stalled = new ManualResetEvent(false);
             var release = new ManualResetEvent(false);

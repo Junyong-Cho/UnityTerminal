@@ -55,8 +55,8 @@ namespace UnityTerminal
             private readonly int hostPid;
             private readonly long hostStart;
             private ShellSession primary;
-            private SafeFileHandle primaryLifetime;
-            private ConPtySession interactive;
+            private IDisposable primaryLifetime;
+            private IPseudoConsole interactive;
             private TerminalScreen screen;
             private NamedPipeServerStream pipe;
             private Thread acceptThread;
@@ -93,7 +93,7 @@ namespace UnityTerminal
                 diagnosticsRequest = Path.Combine(Path.Combine(Path.GetTempPath(), "UnityTerminal"), "diagnostics-" + hostPid + ".request");
                 stdout = new AnsiParser(buffer); stderr = new AnsiParser(buffer, true);
                 Message("[System] Starting " + shell + " session in:\n" + directory + "\n");
-                try { primary = ShellSession.StartExecutable(file, directory); primaryLifetime = ConPtySession.ProtectProcessLifetime(primary.ProcessId); }
+                try { primary = ShellSession.StartExecutable(file, directory); primaryLifetime = TerminalPlatform.ProtectProcessLifetime(primary.ProcessId); }
                 catch (Exception ex) { failure = "Unable to start PowerShell: " + ex.Message; }
                 WorkingDirectory = directory;
             }
@@ -144,16 +144,25 @@ namespace UnityTerminal
                     }
                 }
             }
+            private static NamedPipeServerStream CreatePipeServer(string name)
+            {
+#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
+                var security = new PipeSecurity();
+                security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
+                return new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous, 65536, 65536, security);
+#else
+                throw new PlatformNotSupportedException("The terminal host transport is not available on this operating system.");
+#endif
+            }
+
             private void Accept()
             {
                 while (!stopping)
                 {
                     try
                     {
-                        var security = new PipeSecurity();
-                        security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
-                        using (var connected = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                            PipeOptions.Asynchronous, 65536, 65536, security))
+                        using (var connected = CreatePipeServer(pipeName))
                         {
                             pipe = connected;
                             connected.WaitForConnection();
@@ -220,8 +229,8 @@ namespace UnityTerminal
                             // external terminal; otherwise the shell runs the command and exits with it.
                             string arguments = string.IsNullOrEmpty(command.Text)
                                 ? "-NoLogo -NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(TerminalHostProtocol.PromptSetup))
-                                : "-NoLogo -Command " + ConPtySession.QuoteArgument(command.Text);
-                            interactive = ConPtySession.StartProcess(executable, arguments, WorkingDirectoryForApp, command.Columns, command.Rows);
+                                : "-NoLogo -Command " + TerminalPlatform.QuoteArgument(command.Text);
+                            interactive = TerminalPlatform.StartPseudoConsole(executable, arguments, WorkingDirectoryForApp, command.Columns, command.Rows);
                             screen.Reply = reply => { string ignored; if (interactive != null) interactive.TrySend(reply, out ignored); };
                         }
                         catch (Exception ex) { appFailure = ex.Message; appExited = true; appExitCode = 1; }
@@ -358,7 +367,7 @@ namespace UnityTerminal
                 catch (ObjectDisposedException) { }
                 catch (InvalidOperationException) { }
                 text.AppendLine("unity pipe object=" + (currentPipe != null) + " clientConnected=" + clientConnected);
-                ConPtySession app = interactive;
+                IPseudoConsole app = interactive;
                 if (app != null) text.AppendLine(app.DescribeProgress());
                 // Do not wait forever: a host stuck while applying a command or pumping holds the gate,
                 // and that is itself the finding to report.

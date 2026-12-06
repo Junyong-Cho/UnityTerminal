@@ -1029,9 +1029,11 @@ namespace UnityTerminal
             {
                 path = Path.GetFullPath(path);
                 if (!Directory.Exists(path)) throw new DirectoryNotFoundException(path);
-                if (Application.platform == RuntimePlatform.WindowsEditor)
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = false });
-                else EditorUtility.RevealInFinder(path);
+#if UNITY_EDITOR_WIN
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = false });
+#else
+                EditorUtility.RevealInFinder(path); // other systems: replaced in their platform step (Linux: xdg-open)
+#endif
             }
             catch (Exception ex) { UnityEngine.Debug.LogWarning("[Terminal] Could not open the folder: " + ex.Message); }
         }
