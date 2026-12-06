@@ -582,6 +582,7 @@ namespace UnityTerminal
             switch (key)
             {
                 case TerminalKey.Enter:
+#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
                     if (shift)
                     {
                         // ConPTY does not decode CSI-u into console key records. Its Win32
@@ -589,6 +590,9 @@ namespace UnityTerminal
                         int state = 16 | (alt ? 2 : 0) | (control ? 8 : 0);
                         return "\x1b[13;28;13;1;" + state + ";1_\x1b[13;28;13;0;" + state + ";1_";
                     }
+#endif
+                    // Other systems: a plain terminal sends CR for Shift+Enter too (only the kitty protocol, see
+                    // EncodeShiftEnter, tells it apart).
                     return alt ? "\x1b\r" : "\r";
                 // Ctrl+Backspace deletes the previous word as ^W (0x17). Measured: ^W deletes a word in
                 // Claude, Codex, PSReadLine (5.1/7) and WSL bash; ^H and the Win32 input sequence delete

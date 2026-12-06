@@ -12,14 +12,27 @@ namespace UnityTerminal
         internal readonly TerminalHostConnection Connection;
         private bool detached;
         private HostedShellSession(TerminalHostConnection connection) { Connection = connection; }
+        // startPrimary: also start the redirected primary shell (the Classic Input Line needs it; a shell prompt terminal does not).
         public static HostedShellSession Start(string shellType, string directory, bool startPrimary)
         {
             var package = PackageInfo.FindForAssembly(typeof(UnityTerminalWindow).Assembly);
             string root = package != null ? package.resolvedPath : Path.GetFullPath(Path.Combine(Application.dataPath, "../Packages/com.catch.unityterminal"));
-            // Host cache key. Must list every file Host~/Build-Host.ps1 compiles (plus the script itself);
-            // a file missing here leaves a stale cached host after that file changes.
+            // Host cache key. Must list every file the platform's build script compiles (plus the script itself):
+            // Host~/Build-Host.ps1 on Windows, Host~/Build-Host.sh on Linux. A file missing here leaves a stale cached
+            // host after that file changes.
+#if UNITY_EDITOR_LINUX
+            const string buildScript = "Host~/Build-Host.sh";
+            string[] sources = { "Editor/ShellSession.cs", "Editor/ShellCatalog.cs", "Editor/TerminalPlatform.cs", "Editor/ConPtySession.cs", "Editor/UnixPtySession.cs",
+                "Editor/TerminalScreen.cs", "Editor/TerminalBuffer.cs", "Editor/AnsiParser.cs", "Editor/TerminalHostProtocol.cs", "Host~/TerminalSessionHost.cs", buildScript };
+            // Unity's own Mono runs the host; Build-Host.sh finds the compiler and class libraries in this folder.
+            string contents = UnityEditor.EditorApplication.applicationContentsPath;
+            string runtime = Path.Combine(contents, "MonoBleedingEdge/bin/mono");
+#else
+            const string buildScript = "Host~/Build-Host.ps1";
             string[] sources = { "Editor/ShellSession.cs", "Editor/ShellCatalog.cs", "Editor/TerminalPlatform.cs", "Editor/ConPtySession.cs", "Editor/TerminalScreen.cs", "Editor/TerminalBuffer.cs",
-                "Editor/AnsiParser.cs", "Editor/TerminalHostProtocol.cs", "Host~/TerminalSessionHost.cs", "Host~/Build-Host.ps1" };
+                "Editor/AnsiParser.cs", "Editor/TerminalHostProtocol.cs", "Host~/TerminalSessionHost.cs", buildScript };
+            string contents = "", runtime = "";
+#endif
             string hash;
             using (var bytes = new MemoryStream())
             using (var sha = SHA256.Create())
@@ -32,7 +45,7 @@ namespace UnityTerminal
                 var info = new HostResumeInfo { PipeName = "UnityTerminal." + owner.Id + "." + Guid.NewGuid().ToString("N"),
                     OwnerPid = owner.Id, OwnerStartTicks = owner.StartTime.ToUniversalTime().Ticks, ShellId = shellType,
                     ShellExecutable = ShellCatalog.GetExecutable(shellType), Directory = directory, NoPrimary = !startPrimary,
-                    BuildScript = Path.Combine(root, "Host~/Build-Host.ps1"),
+                    BuildScript = Path.Combine(root, buildScript), HostRuntime = runtime, UnityContents = contents,
                     HostExecutable = Path.GetFullPath(Path.Combine(Application.dataPath, "../Library/UnityTerminal/Host/" + hash + "/TerminalSessionHost.exe")) };
                 return new HostedShellSession(new TerminalHostConnection(info, false));
             }

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Linux PTY tests (UnixPtySession, LinuxProcesses, socket helpers). Run with ../run-linux-tests.sh on Linux. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><RollForward>Major</RollForward>
+    <Nullable>disable</Nullable><ImplicitUsings>disable</ImplicitUsings><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>$(DefineConstants);UNITYTERMINAL_LINUX</DefineConstants>
+    <NoWarn>$(NoWarn);CS8981;CA2101;CA2022;SYSLIB1054;SYSLIB0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="PtyTests.cs;../../../Editor/TerminalPlatform.cs;../../../Editor/UnixPtySession.cs" />
+  </ItemGroup>
+</Project>

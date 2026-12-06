@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Unity side's connection code (TerminalHostConnection) as the Linux editor compiles it, against the Linux host. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><RollForward>Major</RollForward>
+    <Nullable>disable</Nullable><ImplicitUsings>disable</ImplicitUsings><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>$(DefineConstants);UNITY_EDITOR;UNITY_EDITOR_LINUX</DefineConstants>
+    <NoWarn>$(NoWarn);CS8981;CA2101;CA2022;CA1416;SYSLIB1054;SYSLIB0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="ClientTests.cs;../../../Editor/TerminalPlatform.cs;../../../Editor/UnixPtySession.cs;../../../Editor/TerminalScreen.cs;../../../Editor/TerminalBuffer.cs;../../../Editor/AnsiParser.cs;../../../Editor/TerminalHostProtocol.cs;../../../Editor/TerminalHostConnection.cs" />
+  </ItemGroup>
+</Project>

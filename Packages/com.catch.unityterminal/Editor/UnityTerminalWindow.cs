@@ -329,7 +329,16 @@ namespace UnityTerminal
             try
             {
                 classicInputLine = EditorPrefs.GetBool(ClassicInputKey, false);
-                // Only the Classic Input Line needs the redirected primary shell.
+#if UNITY_EDITOR_LINUX
+                // The Classic Input Line's shell handling is PowerShell-only so far; Linux gets it in a later step.
+                if (classicInputLine)
+                {
+                    AppendSystemMessage("[System] The Classic Input Line is not available on Linux yet; opening the shell prompt.\n");
+                    classicInputLine = false;
+                }
+#endif
+                // Only the Classic Input Line uses the host's redirected primary shell; a shell prompt terminal
+                // starts without it (one process fewer, and no PowerShell-only start on other systems).
                 session = HostedShellSession.Start(shellType, currentWorkingDirectory, classicInputLine);
                 shellPromptPending = !classicInputLine;
                 shellQuickExits = 0;

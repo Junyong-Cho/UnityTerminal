@@ -30,7 +30,19 @@ namespace UnityTerminal
         public static int Revision { get { lock (sync) return revision; } }
 
         public static bool IsPowerShell(string id) { return id == "PowerShell" || id == "PowerShell7"; }
+#if UNITY_EDITOR_LINUX || UNITYTERMINAL_LINUX
+        // Linux (first step): one option, the user's login shell ($SHELL, else /bin/bash). More shells (zsh, fish, pwsh
+        // from /etc/shells) come with the Linux shell step.
+        internal const string LinuxShellId = "Shell";
+        internal static string LinuxShellPath()
+        {
+            string shell = Environment.GetEnvironmentVariable("SHELL");
+            return !string.IsNullOrEmpty(shell) && File.Exists(shell) ? shell : "/bin/bash";
+        }
+        public static bool IsKnownShell(string id) { return id == LinuxShellId; }
+#else
         public static bool IsKnownShell(string id) { return IsPowerShell(id); }
+#endif
 
         public static void Refresh()
         {
@@ -75,20 +87,33 @@ namespace UnityTerminal
 
         internal static ShellOption[] BuildOptions(string powerShell7Executable)
         {
+#if UNITY_EDITOR_LINUX || UNITYTERMINAL_LINUX
+            string linuxShell = LinuxShellPath();
+            return new[] { new ShellOption(LinuxShellId, Path.GetFileName(linuxShell) + " (" + linuxShell + ")") };
+#else
             var options = new List<ShellOption>();
             if (!string.IsNullOrEmpty(powerShell7Executable)) options.Add(new ShellOption("PowerShell7", "PowerShell 7"));
             options.Add(new ShellOption("PowerShell", "Windows PowerShell 5.1"));
             return options.ToArray();
+#endif
         }
 
         internal static string ChooseInitialShell(string preferred, ShellOption[] available)
         {
+#if UNITY_EDITOR_LINUX || UNITYTERMINAL_LINUX
+            return LinuxShellId;
+#else
             if (Array.Exists(available, option => option.Id == preferred)) return preferred;
             return Array.Exists(available, option => option.Id == "PowerShell7") ? "PowerShell7" : "PowerShell";
+#endif
         }
 
         public static string GetExecutable(string id)
         {
+#if UNITY_EDITOR_LINUX || UNITYTERMINAL_LINUX
+            if (id == LinuxShellId) return LinuxShellPath();
+            throw new ArgumentException("Unknown shell: " + id);
+#else
             if (id == "PowerShell") return "powershell.exe";
             if (id != "PowerShell7") throw new ArgumentException("Unknown shell: " + id);
             lock (sync)
@@ -96,6 +121,7 @@ namespace UnityTerminal
                 if (powerShell7 != null) return powerShell7;
             }
             throw new FileNotFoundException("PowerShell 7 is unavailable. Reopen Terminal to refresh the installed shells.");
+#endif
         }
 
         internal static string DetectPowerShell7()

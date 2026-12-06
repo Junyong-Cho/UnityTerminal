@@ -18,32 +18,122 @@ namespace UnityTerminal
     {
         public static int Main(string[] args)
         {
+            // args: pipe, owner pid, owner start ticks, shell executable, shell id, directory[, "noprimary"].
+            // "noprimary": a shell prompt terminal, which never uses the redirected primary shell (only the Classic
+            // Input Line does), so none is started.
             if (args.Length != 6 && !(args.Length == 7 && args[6] == "noprimary")) return 2;
             try
             {
                 using (var owner = Process.GetProcessById(int.Parse(args[1])))
-                using (var mutex = new Mutex(false, "Local\\" + args[0]))
                 {
-                    if (owner.StartTime.ToUniversalTime().Ticks != long.Parse(args[2])) return 3;
-                    try { if (!mutex.WaitOne(0)) return 0; } catch (AbandonedMutexException) { }
-                    // Shells and apps started by this host see a Windows Terminal session, as in the external terminal:
-                    // Claude Code pushes the kitty keyboard flags (and so tells Shift+Enter apart) only when WT_SESSION
-                    // is set, in either renderer. Kept when Unity already has one (started from Windows Terminal).
-                    // Other apps may also use Windows Terminal features; the screen ignores sequences it does not know.
-                    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WT_SESSION")))
-                        Environment.SetEnvironmentVariable("WT_SESSION", Guid.NewGuid().ToString());
-                    // Windows Terminal also passes it on to WSL (WSLENV), so Claude Code inside WSL does the same.
-                    string wslEnv = (Environment.GetEnvironmentVariable("WSLENV") ?? "").Trim(':');
-                    bool shared = false;
-                    foreach (string entry in wslEnv.Split(':'))
-                        if (string.Equals(entry.Split('/')[0], "WT_SESSION", StringComparison.OrdinalIgnoreCase)) shared = true;
-                    if (!shared) Environment.SetEnvironmentVariable("WSLENV", wslEnv.Length == 0 ? "WT_SESSION" : wslEnv + ":WT_SESSION");
-                    try { using (var server = new Server(args[0], args[3], args[4], args[5], args.Length == 6)) server.Run(owner); }
-                    finally { mutex.ReleaseMutex(); }
+                    long ownerStart = owner.StartTime.ToUniversalTime().Ticks, expected = long.Parse(args[2]);
+#if UNITYTERMINAL_LINUX
+                    // Linux derives start times from boot time and clock ticks; two processes may round differently.
+                    if (Math.Abs(ownerStart - expected) > TimeSpan.TicksPerSecond) { HostError(args[0], "owner start time differs: " + ownerStart + " vs " + expected); return 3; }
+                    // No named mutex here (Mono's are process-local): the socket bind in HostEndpoint refuses a second host.
+                    TerminalPlatform.PrepareShellEnvironment();
+                    using (var server = new Server(args[0], args[3], args[4], args[5], args.Length == 6)) server.Run(owner);
+#else
+                    if (ownerStart != expected) return 3;
+                    using (var mutex = new Mutex(false, "Local\\" + args[0]))
+                    {
+                        try { if (!mutex.WaitOne(0)) return 0; } catch (AbandonedMutexException) { }
+                        TerminalPlatform.PrepareShellEnvironment();
+                        try { using (var server = new Server(args[0], args[3], args[4], args[5], args.Length == 6)) server.Run(owner); }
+                        finally { mutex.ReleaseMutex(); }
+                    }
+#endif
                 }
                 return 0;
             }
-            catch { return 1; }
+            catch (Exception ex) { HostError(args[0], ex.ToString()); return 1; }
+        }
+
+        // Why the host stopped before Unity could connect (TerminalPlatform.HostErrorFile; the Unity side shows it).
+        private static void HostError(string pipeName, string text)
+        {
+            try
+            {
+                string path = TerminalPlatform.HostErrorFile(pipeName);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, text);
+            }
+            catch (Exception) { }
+        }
+
+        // The shell's arguments for its own interactive prompt (an empty command) or for running command and exiting.
+        // Windows: PowerShell, whose prompt first runs TerminalHostProtocol.PromptSetup. Linux: a POSIX shell (bash,
+        // zsh...); "-i" so a command sees the user's interactive setup (PATH additions in ~/.bashrc).
+        private static string ShellArguments(string command)
+        {
+#if UNITYTERMINAL_LINUX
+            return string.IsNullOrEmpty(command) ? "" : "-i -c " + TerminalPlatform.QuoteArgument(command);
+#else
+            return string.IsNullOrEmpty(command)
+                ? "-NoLogo -NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(TerminalHostProtocol.PromptSetup))
+                : "-NoLogo -Command " + TerminalPlatform.QuoteArgument(command);
+#endif
+        }
+
+        // The Unity side's endpoint, one connection at a time, reachable only by the current user.
+        // Windows: a named pipe whose access list holds only this user's account. Linux: a Unix domain socket at
+        // TerminalPlatform.HostSocketPath, mode 0600 in a per-user folder.
+        private sealed class HostEndpoint : IDisposable
+        {
+#if UNITYTERMINAL_LINUX
+            private readonly System.Net.Sockets.Socket listener;
+            private System.Net.Sockets.Socket client;
+            private readonly string path;
+            internal HostEndpoint(string name)
+            {
+                path = TerminalPlatform.HostSocketPath(name);
+                // A folder another user owns or can write could have the socket replaced: refuse it (the host stops and
+                // reports why).
+                TerminalPlatform.CheckSocketFolder(path, true);
+                if (File.Exists(path)) File.Delete(path); // a previous listener of this host (reconnects bind again)
+                listener = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+                try
+                {
+                    listener.Bind(new UnixSocketEndPoint(path));
+                    if (Native.chmod(TerminalPlatform.Utf8Z(path), 0x180) != 0) // 0600
+                        throw new IOException("Cannot make the terminal socket private (chmod " + path + "): errno " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                    listener.Listen(1);
+                }
+                catch { listener.Close(); throw; }
+            }
+            // The next connection from this user; connections from other users are closed unanswered.
+            internal Stream WaitForConnection()
+            {
+                while (true)
+                {
+                    var accepted = listener.Accept();
+                    uint peer;
+                    try { peer = TerminalPlatform.PeerUser(accepted); }
+                    catch (IOException) { accepted.Close(); continue; }
+                    if (peer != Native.geteuid()) { accepted.Close(); continue; }
+                    client = accepted;
+                    return new System.Net.Sockets.NetworkStream(client, true);
+                }
+            }
+            internal bool IsConnected { get { var current = client; return current != null && current.Connected; } }
+            public void Dispose()
+            {
+                var current = client; if (current != null) current.Close();
+                listener.Close();
+                try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { }
+            }
+#else
+            private readonly NamedPipeServerStream pipe;
+            internal HostEndpoint(string name)
+            {
+                var security = new PipeSecurity();
+                security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
+                pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, security);
+            }
+            internal Stream WaitForConnection() { pipe.WaitForConnection(); return pipe; }
+            internal bool IsConnected { get { return pipe.IsConnected; } }
+            public void Dispose() { pipe.Dispose(); }
+#endif
         }
 
         private sealed class Server : IDisposable
@@ -58,7 +148,7 @@ namespace UnityTerminal
             private IDisposable primaryLifetime;
             private IPseudoConsole interactive;
             private TerminalScreen screen;
-            private NamedPipeServerStream pipe;
+            private HostEndpoint pipe;
             private Thread acceptThread;
             private Thread diagnosticsThread;
             // Progress marks read by the diagnostics thread without the gate.
@@ -70,6 +160,7 @@ namespace UnityTerminal
             private volatile bool stopping;
             private string appId = "", failure = "", appFailure = "", notice = "";
             private bool primaryExited, appExited;
+            // Started for a shell prompt terminal: no primary shell by design (not a failure).
             private readonly bool noPrimary;
             private int primaryExitCode, appExitCode;
             private long acknowledged;
@@ -97,8 +188,13 @@ namespace UnityTerminal
                 noPrimary = !startPrimary;
                 if (startPrimary)
                 {
+#if UNITYTERMINAL_LINUX
+                    // The Classic Input Line's primary shell is PowerShell-only so far (Linux support comes with it).
+                    failure = "The Classic Input Line is not available on Linux yet.";
+#else
                     try { primary = ShellSession.StartExecutable(file, directory); primaryLifetime = TerminalPlatform.ProtectProcessLifetime(primary.ProcessId); }
                     catch (Exception ex) { failure = "Unable to start PowerShell: " + ex.Message; }
+#endif
                 }
                 WorkingDirectory = directory;
             }
@@ -149,29 +245,17 @@ namespace UnityTerminal
                     }
                 }
             }
-            private static NamedPipeServerStream CreatePipeServer(string name)
-            {
-#if UNITY_EDITOR_WIN || (!UNITY_EDITOR && !UNITYTERMINAL_LINUX)
-                var security = new PipeSecurity();
-                security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
-                return new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous, 65536, 65536, security);
-#else
-                throw new PlatformNotSupportedException("The terminal host transport is not available on this operating system.");
-#endif
-            }
-
             private void Accept()
             {
                 while (!stopping)
                 {
                     try
                     {
-                        using (var connected = CreatePipeServer(pipeName))
+                        using (var endpoint = new HostEndpoint(pipeName))
                         {
-                            pipe = connected;
-                            connected.WaitForConnection();
-                            while (!stopping && connected.IsConnected)
+                            pipe = endpoint;
+                            Stream connected = endpoint.WaitForConnection();
+                            while (!stopping && endpoint.IsConnected)
                             {
                                 int knownBuffer, knownScreen, knownEpoch, knownEnd; string knownApp;
                                 List<HostCommand> commands;
@@ -232,9 +316,7 @@ namespace UnityTerminal
                             screen = new TerminalScreen(command.Columns, command.Rows);
                             // An empty command is the shell's own interactive prompt (PSReadLine, profile), as in an
                             // external terminal; otherwise the shell runs the command and exits with it.
-                            string arguments = string.IsNullOrEmpty(command.Text)
-                                ? "-NoLogo -NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(TerminalHostProtocol.PromptSetup))
-                                : "-NoLogo -Command " + TerminalPlatform.QuoteArgument(command.Text);
+                            string arguments = ShellArguments(command.Text);
                             interactive = TerminalPlatform.StartPseudoConsole(executable, arguments, WorkingDirectoryForApp, command.Columns, command.Rows);
                             screen.Reply = reply => { string ignored; if (interactive != null) interactive.TrySend(reply, out ignored); };
                         }
@@ -366,7 +448,7 @@ namespace UnityTerminal
                 text.AppendLine("applying=" + (busy == null ? "none" : "[" + busy + "] for " +
                     ((now - Interlocked.Read(ref applyingSinceTicks)) / TimeSpan.TicksPerMillisecond) + " ms") +
                     " mainLoopLastPump=" + Ago(Interlocked.Read(ref lastPumpTicks), now) + " lastFrameToUnity=" + Ago(Interlocked.Read(ref lastFrameTicks), now));
-                NamedPipeServerStream currentPipe = pipe;
+                HostEndpoint currentPipe = pipe;
                 bool clientConnected = false;
                 try { clientConnected = currentPipe != null && currentPipe.IsConnected; }
                 catch (ObjectDisposedException) { }
@@ -384,7 +466,8 @@ namespace UnityTerminal
                 }
                 try
                 {
-                    text.AppendLine("primary pid=" + (primary == null ? 0 : primary.ProcessId) + (noPrimary ? " (none: shell prompt terminal)" : "") + " exited=" + primaryExited + " code=" + primaryExitCode + " failure=[" + failure + "]");
+                    text.AppendLine("primary pid=" + (primary == null ? 0 : primary.ProcessId) + (noPrimary ? " (none: shell prompt terminal)" : "") +
+                        " exited=" + primaryExited + " code=" + primaryExitCode + " failure=[" + failure + "]");
                     text.AppendLine("interactive id=" + appId + " active=" + (interactive != null) + " pid=" + (interactive == null ? 0 : interactive.ProcessId) +
                         " exited=" + appExited + " code=" + appExitCode + " failure=[" + appFailure + "] notice=[" + notice + "]" +
                         (interactive == null ? "" : " conptyFailure=[" + (interactive.Failure ?? "") + "]"));

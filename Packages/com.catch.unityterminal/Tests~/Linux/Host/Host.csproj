@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The terminal host built for Linux (as Host~/Build-Host.sh does), run by dotnet in the tests. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><RollForward>Major</RollForward>
+    <Nullable>disable</Nullable><ImplicitUsings>disable</ImplicitUsings><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>TerminalSessionHost</AssemblyName>
+    <DefineConstants>$(DefineConstants);UNITYTERMINAL_LINUX</DefineConstants>
+    <NoWarn>$(NoWarn);CS8981;CA2101;CA2022;CA1416;SYSLIB1054;SYSLIB0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../Editor/ShellSession.cs;../../../Editor/ShellCatalog.cs;../../../Editor/TerminalPlatform.cs;../../../Editor/ConPtySession.cs;../../../Editor/UnixPtySession.cs;../../../Editor/TerminalScreen.cs;../../../Editor/TerminalBuffer.cs;../../../Editor/AnsiParser.cs;../../../Editor/TerminalHostProtocol.cs;../../../Host~/TerminalSessionHost.cs" />
+  </ItemGroup>
+</Project>
