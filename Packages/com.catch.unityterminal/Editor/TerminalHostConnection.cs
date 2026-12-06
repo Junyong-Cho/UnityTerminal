@@ -140,7 +140,10 @@ namespace UnityTerminal
             if (bytes == null) return false;
             TerminalHostProtocol.Decode(bytes, target.ReadDisplayState); return true;
         }
-        internal bool ApplyScreen(string id, TerminalScreen target)
+        // applied: called after each state is applied (several can arrive between two editor updates), so a caller can
+        // see every one, not only the last (InteractiveTerminalView.ObserveCursor).
+        internal bool ApplyScreen(string id, TerminalScreen target) { return ApplyScreen(id, target, null); }
+        internal bool ApplyScreen(string id, TerminalScreen target, Action<TerminalScreen> applied)
         {
             byte[][] states;
             lock (gate)
@@ -154,6 +157,7 @@ namespace UnityTerminal
                 // dropped): ask for the whole history. A later full state in the same batch still applies.
                 try { TerminalHostProtocol.Decode(bytes, target.ReadDisplayState); }
                 catch (TerminalHistoryMismatchException) { lock (gate) historyResync = true; wake.Set(); }
+                if (applied != null) applied(target);
             }
             return true;
         }

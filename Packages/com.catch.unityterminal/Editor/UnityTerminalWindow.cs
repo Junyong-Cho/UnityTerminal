@@ -126,6 +126,9 @@ namespace UnityTerminal
         // Whether the toolbar shows AutoScroll: the classic input line with its output log on screen (an app run
         // from it uses the interactive view, which ignores AutoScroll).
         [NonSerialized] private bool autoScrollShown;
+        // Whether the body shows the starting notice instead of the Classic Input Line (see OnGUI).
+        [NonSerialized] private bool startupShown;
+        [NonSerialized] private GUIStyle startupStyle;
         [NonSerialized] private double shellPromptStarted;
         [NonSerialized] private int shellQuickExits;
         // True once the user sent input to the current shell prompt: its exit is the user's, not a failed start.
@@ -592,9 +595,14 @@ namespace UnityTerminal
             return trim ? text.ToString().TrimEnd() : text.ToString();
         }
 
+        // Every applied state reaches the view's input position, not only the last one before drawing (several states
+        // can arrive between two updates; InteractiveTerminalView.ObserveCursor).
+        [NonSerialized] private Action<TerminalScreen> observeScreenState;
         private void UpdateInteractive()
         {
-            bool changed = interactiveSession.ApplyScreen(interactiveScreen);
+            if (observeScreenState == null)
+                observeScreenState = applied => { if (interactiveView != null) interactiveView.ObserveCursor(EditorApplication.timeSinceStartup); };
+            bool changed = interactiveSession.ApplyScreen(interactiveScreen, observeScreenState);
             if (changed) lastScreenChangeUtc = DateTime.UtcNow;
             if (changed && IsShellPrompt && !interactiveScreen.Alternate) ReadPromptDirectory();
             if (changed && pendingInteractiveView != null)
@@ -841,10 +849,24 @@ namespace UnityTerminal
             EditorGUI.DrawRect(bodyRect, new Color(0.118f, 0.118f, 0.118f));
 
             bool drewInteractive = interactiveSession != null;
+            // A shell prompt terminal still waiting for its prompt (host starting or being built, font not measured)
+            // shows only that it is starting, not the Classic Input Line's log and input line. Decided at the Layout
+            // event so every event of one GUI pass draws the same controls.
+            if (Event.current.type == EventType.Layout)
+                startupShown = !drewInteractive && !classicInputLine && (shellPromptPending || waitingForShellDiscovery);
             if (drewInteractive)
             {
                 Rect rect = GUILayoutUtility.GetRect(0, 10000, 0, 10000, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
                 interactiveView.Draw(rect, terminalStyle.font, fontSize, focusedWindow == this);
+            }
+            else if (startupShown)
+            {
+                Rect rect = GUILayoutUtility.GetRect(0, 10000, 0, 10000, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+                string notice = session != null && !session.IsReady
+                    ? "Starting the terminal host... (the first start after a package update builds it, which can take a few seconds)"
+                    : "Starting the shell...";
+                GUI.Label(new Rect(rect.x + 8, rect.y + 6, rect.width - 16, 40), notice, startupStyle ?? (startupStyle =
+                    new GUIStyle(EditorStyles.label) { wordWrap = true, normal = { textColor = new Color(0.62f, 0.62f, 0.62f) } }));
             }
             else
             {

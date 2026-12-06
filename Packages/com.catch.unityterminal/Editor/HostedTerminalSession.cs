@@ -106,6 +106,7 @@ namespace UnityTerminal
             return connection.Send(HostCommandKind.InteractiveInput, Id, text, 0, 0, out error);
         }
         internal bool ApplyScreen(TerminalScreen screen) { return connection.ApplyScreen(Id, screen); }
+        internal bool ApplyScreen(TerminalScreen screen, Action<TerminalScreen> applied) { return connection.ApplyScreen(Id, screen, applied); }
         public void Resize(int columns, int rows)
         {
             string error;

@@ -207,16 +207,18 @@ namespace UnityTerminal
             compositionStyle.fontSize = fontSize;
             compositionStyle.normal.textColor = Rgb(0xd4d4d4);
             GUI.SetNextControlName("InteractiveTerminal");
-            Rect cursorCell = GetCursorCellRect();
+            // The input position, not the cursor of a state caught mid-redraw (CompositionCell).
+            Vector2Int input = CompositionCell(EditorApplication.timeSinceStartup);
+            Rect cursorCell = GetCellRect(input.x, input.y);
             Rect compositionRect = new Rect(rect.x + cursorCell.x, rect.y + cursorCell.y,
-                Mathf.Max(160, rect.width - 8 - screen.CursorX * cellWidth), cellHeight);
+                Mathf.Max(160, rect.width - 8 - input.x * cellWidth), cellHeight);
             composition.BeginEvent();
             Color caretColor = GUI.skin.settings.cursorColor;
             try
             {
                 // This control receives IME text; the VT cursor below represents the app.
                 // Keep Unity's caret only while its composition text is actually visible.
-                if (Input.compositionString.Length == 0 || !screen.CursorVisible || scrollBack != 0)
+                if (Input.compositionString.Length == 0 || inputCursorHidden || scrollBack != 0)
                     GUI.skin.settings.cursorColor = Color.clear;
                 committedText = GUI.TextField(compositionRect, "", compositionStyle);
             }
@@ -324,11 +326,51 @@ namespace UnityTerminal
             GUI.EndClip();
         }
 
-        private Rect GetCursorCellRect()
+        private Rect GetCursorCellRect() { return GetCellRect(screen.CursorX, screen.CursorY); }
+
+        private Rect GetCellRect(int x, int y)
         {
-            ScreenCell cell = screen.GetLine(screen.CursorY)[screen.CursorX];
-            return new Rect(4 + screen.CursorX * cellWidth, 2 + screen.CursorY * cellHeight,
-                Math.Max(1, cell.Width) * cellWidth, cellHeight);
+            ScreenCell cell = screen.GetLine(y)[x];
+            return new Rect(4 + x * cellWidth, 2 + y * cellHeight, Math.Max(1, cell.Width) * cellWidth, cellHeight);
+        }
+
+        // Where IME composition (Korean being composed) and the IME window go: the input position, i.e. where the app
+        // last showed its cursor. Apps hide the cursor while they redraw (Claude: ESC[?25l, redraw ending on the status
+        // line, move to the input, ESC[?25h), and a state sent in the middle has the hidden cursor wherever the redraw
+        // was; composing there would jump away from the input. The position starts over when the page (main/alternate)
+        // or the size changes, where the old one means nothing.
+        // Every applied state is observed (ObserveCursor, called by the window for each state ApplyScreen applies), not
+        // only the last one before drawing: states often arrive in batches of "redraw done, cursor shown" followed by
+        // "next redraw, cursor hidden", and the shown one must count. A cursor no state showed for longer than a redraw
+        // (an app that keeps it hidden) is followed again, but never while Korean is being composed: the composition
+        // stays where it started.
+        private const double HiddenCursorSettleSeconds = 0.3;
+        private int anchorX = -1, anchorY = -1, anchorColumns, anchorRows;
+        private bool anchorAlternate;
+        private double cursorHiddenSince = -1;
+        // The app keeps its cursor hidden (longer than a redraw): no composition caret either.
+        private bool inputCursorHidden;
+
+        // Takes the screen's current state into the input position (see above). now: EditorApplication.timeSinceStartup.
+        internal void ObserveCursor(double now)
+        {
+            bool stale = anchorX < 0 || anchorAlternate != screen.Alternate || anchorColumns != screen.Columns || anchorRows != screen.Rows;
+            if (screen.CursorVisible) cursorHiddenSince = -1;
+            else if (cursorHiddenSince < 0) cursorHiddenSince = now;
+            bool settledHidden = cursorHiddenSince >= 0 && now - cursorHiddenSince >= HiddenCursorSettleSeconds;
+            inputCursorHidden = settledHidden;
+            bool composingNow = composing || Input.compositionString.Length > 0;
+            if (screen.CursorVisible || stale || (settledHidden && !composingNow))
+            {
+                anchorX = screen.CursorX; anchorY = screen.CursorY;
+                anchorAlternate = screen.Alternate; anchorColumns = screen.Columns; anchorRows = screen.Rows;
+            }
+        }
+
+        internal Vector2Int CompositionCell(double now)
+        {
+            ObserveCursor(now);
+            return new Vector2Int(Mathf.Clamp(anchorX, 0, screen.Columns - 1), Mathf.Clamp(anchorY, 0, screen.Rows - 1));
         }
 
         private Rect GetCursorPaintRect()
