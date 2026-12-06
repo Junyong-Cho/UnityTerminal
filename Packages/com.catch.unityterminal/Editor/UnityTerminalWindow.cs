@@ -328,8 +328,9 @@ namespace UnityTerminal
             AppendSystemMessage($"[System] Starting {shellType} session in:\n{currentWorkingDirectory}\n");
             try
             {
-                session = HostedShellSession.Start(shellType, currentWorkingDirectory);
                 classicInputLine = EditorPrefs.GetBool(ClassicInputKey, false);
+                // Only the Classic Input Line needs the redirected primary shell.
+                session = HostedShellSession.Start(shellType, currentWorkingDirectory, classicInputLine);
                 shellPromptPending = !classicInputLine;
                 shellQuickExits = 0;
                 classicShellStarted = EditorApplication.timeSinceStartup;

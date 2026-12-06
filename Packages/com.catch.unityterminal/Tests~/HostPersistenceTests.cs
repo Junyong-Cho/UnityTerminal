@@ -104,7 +104,39 @@ namespace UnityTerminal.Tests
             finally { if (client != null) client.Dispose(); }
             Wait(() => !Alive(hostPid) && !Alive(primaryPid) && !Alive(appPid) && !Alive(childPid), "Host shutdown process cleanup");
             Console.WriteLine("PASS: closing the terminal shuts down the host and its process tree");
+            NoPrimary(host, executable, directory);
             OwnerExit(host, probe, executable, directory);
+        }
+
+        // A shell prompt terminal starts its host without the redirected primary shell: no primary process, the
+        // interactive shell still starts, input meant for the primary gets an explanation, and closing ends the tree.
+        private static void NoPrimary(string host, string executable, string directory)
+        {
+            TerminalHostConnection client = null;
+            int hostPid = 0, appPid = 0;
+            try
+            {
+                HostResumeInfo info = Options(host, executable, directory, Process.GetCurrentProcess());
+                info.NoPrimary = true;
+                client = new TerminalHostConnection(info, false);
+                WaitReady(client);
+                hostPid = client.State.HostPid;
+                Require(client.State.PrimaryPid == 0 && client.State.Failure == "", "A no-primary host started a primary shell or reported a failure");
+                string id = Guid.NewGuid().ToString("N");
+                Send(client, HostCommandKind.StartInteractive, id, "", 100, 30);
+                var screen = new TerminalScreen(100, 30);
+                Send(client, HostCommandKind.InteractiveInput, id, "'NOPRIMARY-' + 'OK'\r");
+                WaitScreen(client, id, screen, "NOPRIMARY-OK");
+                appPid = client.State.InteractivePid;
+                Require(appPid != 0 && client.State.PrimaryPid == 0, "The shell prompt did not start without a primary shell");
+                var buffer = new TerminalBuffer();
+                Send(client, HostCommandKind.PrimaryInput, "", "Write-Output lost");
+                WaitBuffer(client, buffer, "has no input-line shell");
+                Console.WriteLine("PASS: a no-primary host runs the shell prompt without a primary shell and explains input-line input");
+            }
+            finally { if (client != null) client.Dispose(); }
+            Wait(() => !Alive(hostPid) && !Alive(appPid), "No-primary host shutdown process cleanup");
+            Console.WriteLine("PASS: closing a no-primary terminal shuts down its host and shell");
         }
 
         private static void SnapshotRoundTrip()

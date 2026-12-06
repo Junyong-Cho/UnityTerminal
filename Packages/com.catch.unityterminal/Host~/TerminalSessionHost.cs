@@ -18,7 +18,7 @@ namespace UnityTerminal
     {
         public static int Main(string[] args)
         {
-            if (args.Length != 6) return 2;
+            if (args.Length != 6 && !(args.Length == 7 && args[6] == "noprimary")) return 2;
             try
             {
                 using (var owner = Process.GetProcessById(int.Parse(args[1])))
@@ -38,7 +38,7 @@ namespace UnityTerminal
                     foreach (string entry in wslEnv.Split(':'))
                         if (string.Equals(entry.Split('/')[0], "WT_SESSION", StringComparison.OrdinalIgnoreCase)) shared = true;
                     if (!shared) Environment.SetEnvironmentVariable("WSLENV", wslEnv.Length == 0 ? "WT_SESSION" : wslEnv + ":WT_SESSION");
-                    try { using (var server = new Server(args[0], args[3], args[4], args[5])) server.Run(owner); }
+                    try { using (var server = new Server(args[0], args[3], args[4], args[5], args.Length == 6)) server.Run(owner); }
                     finally { mutex.ReleaseMutex(); }
                 }
                 return 0;
@@ -70,6 +70,7 @@ namespace UnityTerminal
             private volatile bool stopping;
             private string appId = "", failure = "", appFailure = "", notice = "";
             private bool primaryExited, appExited;
+            private readonly bool noPrimary;
             private int primaryExitCode, appExitCode;
             private long acknowledged;
             private int encodedBufferVersion = -1, encodedScreenVersion = -1, encodedScreenEpoch, encodedScreenEnd = -2;
@@ -86,15 +87,19 @@ namespace UnityTerminal
             private volatile string applyingCommand;
             private long applyingSinceTicks;
 
-            internal Server(string name, string file, string shell, string directory)
+            internal Server(string name, string file, string shell, string directory, bool startPrimary)
             {
                 pipeName = name; executable = file;
                 using (var process = Process.GetCurrentProcess()) { hostPid = process.Id; hostStart = process.StartTime.ToUniversalTime().Ticks; }
                 diagnosticsRequest = Path.Combine(Path.Combine(Path.GetTempPath(), "UnityTerminal"), "diagnostics-" + hostPid + ".request");
                 stdout = new AnsiParser(buffer); stderr = new AnsiParser(buffer, true);
                 Message("[System] Starting " + shell + " session in:\n" + directory + "\n");
-                try { primary = ShellSession.StartExecutable(file, directory); primaryLifetime = TerminalPlatform.ProtectProcessLifetime(primary.ProcessId); }
-                catch (Exception ex) { failure = "Unable to start PowerShell: " + ex.Message; }
+                noPrimary = !startPrimary;
+                if (startPrimary)
+                {
+                    try { primary = ShellSession.StartExecutable(file, directory); primaryLifetime = TerminalPlatform.ProtectProcessLifetime(primary.ProcessId); }
+                    catch (Exception ex) { failure = "Unable to start PowerShell: " + ex.Message; }
+                }
                 WorkingDirectory = directory;
             }
             private string WorkingDirectory;
@@ -379,7 +384,7 @@ namespace UnityTerminal
                 }
                 try
                 {
-                    text.AppendLine("primary pid=" + (primary == null ? 0 : primary.ProcessId) + " exited=" + primaryExited + " code=" + primaryExitCode + " failure=[" + failure + "]");
+                    text.AppendLine("primary pid=" + (primary == null ? 0 : primary.ProcessId) + (noPrimary ? " (none: shell prompt terminal)" : "") + " exited=" + primaryExited + " code=" + primaryExitCode + " failure=[" + failure + "]");
                     text.AppendLine("interactive id=" + appId + " active=" + (interactive != null) + " pid=" + (interactive == null ? 0 : interactive.ProcessId) +
                         " exited=" + appExited + " code=" + appExitCode + " failure=[" + appFailure + "] notice=[" + notice + "]" +
                         (interactive == null ? "" : " conptyFailure=[" + (interactive.Failure ?? "") + "]"));
@@ -429,7 +434,9 @@ namespace UnityTerminal
                         text = primaryInput.Dequeue(); inputCharacters -= text.Length;
                     }
                     string error;
-                    if (primary == null || !primary.TrySend(text, out error))
+                    if (primary == null && noPrimary)
+                        lock (gate) Message("\n[System Error] This terminal runs the shell prompt and has no input-line shell. Use Restart.\n");
+                    else if (primary == null || !primary.TrySend(text, out error))
                         lock (gate) Message("\n[System Error] PowerShell input is unavailable.\n");
                 }
             }

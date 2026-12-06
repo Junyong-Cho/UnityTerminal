@@ -15,6 +15,8 @@ namespace UnityTerminal
         public int OwnerPid, HostPid;
         public long OwnerStartTicks, HostStartTicks, NextSequence;
         public List<HostCommand> Pending = new List<HostCommand>();
+        // False by default preserves primary-shell behavior for older resume data.
+        public bool NoPrimary;
     }
 
     // Transport objects are disposable across AppDomains; the host and its children are not.
@@ -325,7 +327,8 @@ namespace UnityTerminal
             {
                 if (stopping) return;
                 string arguments = TerminalPlatform.QuoteArgument(info.PipeName) + " " + info.OwnerPid + " " + info.OwnerStartTicks + " " +
-                    TerminalPlatform.QuoteArgument(info.ShellExecutable) + " " + TerminalPlatform.QuoteArgument(info.ShellId) + " " + TerminalPlatform.QuoteArgument(info.Directory);
+                    TerminalPlatform.QuoteArgument(info.ShellExecutable) + " " + TerminalPlatform.QuoteArgument(info.ShellId) + " " + TerminalPlatform.QuoteArgument(info.Directory) +
+                    (info.NoPrimary ? " noprimary" : "");
                 using (var host = Process.Start(new ProcessStartInfo(info.HostExecutable, arguments) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = info.Directory }))
                 {
                     info.HostPid = host.Id;

@@ -70,7 +70,7 @@ namespace UnityTerminal.Tests
             // Keep a real primary shell alive while the separate app page is displayed.
             object buffer = Get("buffer");
             Type shellType = WindowType.Assembly.GetType("UnityTerminal.HostedShellSession");
-            primaryShell = shellType.GetMethod("Start").Invoke(null, new object[] { requestedShell, project });
+            primaryShell = shellType.GetMethod("Start").Invoke(null, new object[] { requestedShell, project, true }); // true: with the primary shell
             Set("session", primaryShell);
             Require((bool)shellType.GetMethod("TrySend").Invoke(primaryShell, new object[] {
                 "[Console]::WriteLine(('PRIMARY-SHELL-MAJOR:' + $PSVersionTable.PSVersion.Major)); echo PRIMARY-SHELL-READY", null }), "Primary shell setup failed");

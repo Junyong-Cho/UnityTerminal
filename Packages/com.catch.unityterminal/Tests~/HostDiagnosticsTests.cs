@@ -19,7 +19,7 @@ namespace UnityTerminal.Tests
             string fixture = Path.Combine(Path.Combine(directory, "Temp"), "HostDiagnosticsTests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(fixture);
             object server = Activator.CreateInstance(type, Flags, null, new object[] {
-                "UnityTerminal.DiagnosticsTest." + Guid.NewGuid().ToString("N"), Path.Combine(fixture, "NoShell.exe"), "test", fixture }, null);
+                "UnityTerminal.DiagnosticsTest." + Guid.NewGuid().ToString("N"), Path.Combine(fixture, "NoShell.exe"), "test", fixture, true }, null);
             string request = Path.Combine(fixture, "diagnostics.request");
             type.GetField("diagnosticsRequest", Flags).SetValue(server, request);
             object gate = type.GetField("gate", Flags).GetValue(server);

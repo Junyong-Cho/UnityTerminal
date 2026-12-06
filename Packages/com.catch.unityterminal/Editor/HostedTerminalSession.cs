@@ -12,7 +12,7 @@ namespace UnityTerminal
         internal readonly TerminalHostConnection Connection;
         private bool detached;
         private HostedShellSession(TerminalHostConnection connection) { Connection = connection; }
-        public static HostedShellSession Start(string shellType, string directory)
+        public static HostedShellSession Start(string shellType, string directory, bool startPrimary)
         {
             var package = PackageInfo.FindForAssembly(typeof(UnityTerminalWindow).Assembly);
             string root = package != null ? package.resolvedPath : Path.GetFullPath(Path.Combine(Application.dataPath, "../Packages/com.catch.unityterminal"));
@@ -31,7 +31,7 @@ namespace UnityTerminal
             {
                 var info = new HostResumeInfo { PipeName = "UnityTerminal." + owner.Id + "." + Guid.NewGuid().ToString("N"),
                     OwnerPid = owner.Id, OwnerStartTicks = owner.StartTime.ToUniversalTime().Ticks, ShellId = shellType,
-                    ShellExecutable = ShellCatalog.GetExecutable(shellType), Directory = directory,
+                    ShellExecutable = ShellCatalog.GetExecutable(shellType), Directory = directory, NoPrimary = !startPrimary,
                     BuildScript = Path.Combine(root, "Host~/Build-Host.ps1"),
                     HostExecutable = Path.GetFullPath(Path.Combine(Application.dataPath, "../Library/UnityTerminal/Host/" + hash + "/TerminalSessionHost.exe")) };
                 return new HostedShellSession(new TerminalHostConnection(info, false));
