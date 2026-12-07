@@ -15,10 +15,17 @@ namespace UnityTerminal
         private bool activeBeforeControl;
         private bool commitPending;
         private bool lastCompositionHangul;
+        // The text being composed at the last sample, while the field had focus: what to commit if focus leaves
+        // mid-composition (TakePending). Unity cancels a composition when its field loses focus, so the last syllable
+        // typed before switching tabs or windows would otherwise be lost.
+        private string pendingText = "";
 
         public void BeginEvent() { activeBeforeControl = Sample(); }
 
-        public void Reset() { previouslyActive = activeBeforeControl = commitPending = lastCompositionHangul = false; }
+        public void Reset() { previouslyActive = activeBeforeControl = commitPending = lastCompositionHangul = false; pendingText = ""; }
+
+        // The composition left unfinished when focus left (empty if none), cleared so it is taken once.
+        public string TakePending() { string text = pendingText; pendingText = ""; return text; }
 
         public string Describe()
         {
@@ -50,6 +57,8 @@ namespace UnityTerminal
         {
             string text = Input.compositionString;
             bool active = text.Length > 0;
+            // Empty when the composition ended while focused (committed, or erased with Backspace): nothing pending.
+            pendingText = text;
             if (previouslyActive && !active) commitPending = true;
             if (active)
             {

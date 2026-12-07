@@ -303,10 +303,28 @@ namespace UnityTerminal
             Input.imeCompositionMode = IMECompositionMode.On;
         }
 
+        // Classic Input Line: puts an unfinished composition into the input at the caret (replacing a selection),
+        // where the IME would have committed it.
+        private void CommitPendingInput(string pending)
+        {
+            if (string.IsNullOrEmpty(pending)) return;
+            int start = Mathf.Clamp(Math.Min(inputCursorIndex, inputSelectIndex < 0 ? inputCursorIndex : inputSelectIndex), 0, currentInput.Length);
+            int end = Mathf.Clamp(Math.Max(inputCursorIndex, inputSelectIndex < 0 ? inputCursorIndex : inputSelectIndex), 0, currentInput.Length);
+            currentInput = currentInput.Substring(0, start) + pending + currentInput.Substring(end);
+            inputCursorIndex = inputSelectIndex = start + pending.Length;
+            pendingCaret = inputCursorIndex; pendingSelection = -1;
+            completion.Reset();
+            Repaint();
+        }
+
         private void RestoreInputMethod()
         {
             if (!inputMethodActive) return;
             inputMethodActive = false;
+            // A syllable still being composed when focus leaves (another tab, another window) is committed, as other
+            // editors do; Unity would drop it with the composition. Taken before the IME mode changes back.
+            if (interactiveSession != null && interactiveView != null) interactiveView.CommitPendingComposition();
+            else CommitPendingInput(inputComposition.TakePending());
             Input.imeCompositionMode = previousInputMethod;
             inputComposition.Reset();
             if (interactiveView != null) interactiveView.ResetComposition();

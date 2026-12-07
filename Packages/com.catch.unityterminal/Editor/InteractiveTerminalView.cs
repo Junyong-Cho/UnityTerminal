@@ -45,6 +45,14 @@ namespace UnityTerminal
         // Called when the window loses focus: a forwarded mouse gesture cannot finish there either.
         public void ResetComposition() { composition.Reset(); EndForwardedGesture(true); }
 
+        // Sends the syllable still being composed when focus leaves the terminal (switching tabs or windows), which Unity
+        // would otherwise drop with the composition. Called before ResetComposition.
+        public void CommitPendingComposition()
+        {
+            string pending = composition.TakePending();
+            if (pending.Length > 0) SendText(pending);
+        }
+
         [Serializable] internal sealed class ViewState
         {
             public int ScrollBack, SelectionStart, SelectionEnd;
