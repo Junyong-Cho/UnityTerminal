@@ -22,7 +22,6 @@ namespace UnityTerminal
         private Vector2 scroll;
         private bool revealSelected;
         private Texture folderIcon;
-        private GUIStyle pathStyle;
 
         // rootPath: the top folder; Back stops there. startPath: the folder listed first; one outside rootPath (or
         // missing) lists rootPath instead.
@@ -59,6 +58,7 @@ namespace UnityTerminal
             selected = select == null ? -1 : folders.FindIndex(f => string.Equals(f, select, StringComparison.OrdinalIgnoreCase));
             scroll = Vector2.zero;
             revealSelected = selected >= 0;
+            revealPathEnd = true; // a scrolling path shows its end (the folder now listed)
         }
 
         private bool CanGoBack { get { return !string.Equals(current, root, StringComparison.OrdinalIgnoreCase); } }
@@ -89,23 +89,34 @@ namespace UnityTerminal
         public override void OnGUI(Rect rect)
         {
             if (folderIcon == null) folderIcon = EditorGUIUtility.IconContent("Folder Icon").image;
-            if (pathStyle == null) pathStyle = new GUIStyle(EditorStyles.boldLabel) { clipping = TextClipping.Clip };
             HandleKeys();
 
-            // Header: Back and the folder being listed, relative to the project folder's parent. A long path keeps
-            // its end (the folder names nearest the list) and drops its start.
-            Rect header = new Rect(rect.x + Margin, rect.y + Margin, rect.width - Margin * 2, HeaderHeight - Margin * 2);
+            // Header: Back and the folder being listed as clickable folder names from the project folder. It grows by a
+            // line for each line the names take (a long path is not shortened), up to MaxHeaderHeight; a path taller
+            // than that scrolls inside the header (showing its end, the current folder, after each move). The list and
+            // the Open footer below always keep their room.
+            bool scrollNames;
+            float namesWidth, namesHeight;
+            float headerHeight = LayoutHeader(rect.width, rect.height, out namesWidth, out namesHeight, out scrollNames);
+            Rect header = new Rect(rect.x + Margin, rect.y + Margin, rect.width - Margin * 2, headerHeight - Margin * 2);
             EditorGUI.BeginDisabledGroup(!CanGoBack);
-            if (GUI.Button(new Rect(header.x, header.y, 48, header.height), new GUIContent("Back", "Go up a folder (Left, Backspace)"), EditorStyles.miniButton)) GoBack();
+            if (GUI.Button(new Rect(header.x, header.y, 48, HeaderHeight - Margin * 2), new GUIContent("Back", "Go up a folder (Left, Backspace)"), EditorStyles.miniButton)) GoBack();
             EditorGUI.EndDisabledGroup();
-            Rect title = new Rect(header.x + 54, header.y, header.width - 54, header.height);
-            string parentOfRoot = Path.GetDirectoryName(root);
-            string shown = parentOfRoot != null && current.Length > parentOfRoot.Length ? current.Substring(parentOfRoot.Length).TrimStart('\\', '/') : current;
-            GUI.Label(title, new GUIContent(FitStart(shown, title.width, pathStyle), current), pathStyle);
-            EditorGUI.DrawRect(new Rect(rect.x, rect.y + HeaderHeight, rect.width, 1), new Color(0, 0, 0, 0.3f));
+            Rect namesArea = new Rect(header.x + 54, header.y, rect.width - Margin * 2 - 54, header.height);
+            string jump;
+            if (scrollNames)
+            {
+                if (revealPathEnd && Event.current.type == EventType.Repaint) { crumbScroll.y = Mathf.Max(0, namesHeight - namesArea.height); revealPathEnd = false; }
+                crumbScroll = GUI.BeginScrollView(namesArea, crumbScroll, new Rect(0, 0, namesWidth, namesHeight), false, true);
+                jump = DrawBreadcrumbs(new Rect(0, 0, namesWidth, namesHeight));
+                GUI.EndScrollView();
+            }
+            else jump = DrawBreadcrumbs(namesArea);
+            EditorGUI.DrawRect(new Rect(rect.x, rect.y + headerHeight, rect.width, 1), new Color(0, 0, 0, 0.3f));
+            if (jump != null) { Enter(jump, null); editorWindow.Repaint(); }
 
             // The subfolders of the current folder.
-            Rect listRect = new Rect(rect.x, rect.y + HeaderHeight + 1, rect.width, rect.height - HeaderHeight - 1 - FooterHeight);
+            Rect listRect = new Rect(rect.x, rect.y + headerHeight + 1, rect.width, rect.height - headerHeight - 1 - FooterHeight);
             float contentHeight = folders.Count * RowHeight;
             bool vertical = contentHeight > listRect.height;
             Rect content = new Rect(0, 0, listRect.width - (vertical ? 14 : 0), contentHeight);
@@ -154,6 +165,149 @@ namespace UnityTerminal
             e.Use();
             editorWindow.Repaint();
             return e.clickCount == 2;
+        }
+
+        // The folder being listed as a path of folder names from the project folder, like the Project window's: clicking
+        // a name lists that folder. The current folder (last, bold) is not a link. A path wider than the popup continues
+        // on the next lines (nothing is shortened); a single name wider than a line wraps within its own lines.
+        private const string BreadcrumbSeparator = "  ›  ";
+        private const float CrumbLineHeight = 18;
+        private GUIStyle crumbStyle, crumbCurrentStyle, crumbWrapStyle, crumbCurrentWrapStyle;
+        private List<KeyValuePair<string, string>> crumbList;
+        private readonly List<Rect> crumbCells = new List<Rect>();
+        private float crumbSeparatorWidth;
+
+        // Places the names for a header of width; returns the height they need. Cells are relative to the header.
+        private float LayoutBreadcrumbs(float width)
+        {
+            if (crumbStyle == null)
+            {
+                crumbStyle = new GUIStyle(EditorStyles.label) { padding = new RectOffset(1, 1, 2, 2) };
+                crumbStyle.normal.textColor = EditorGUIUtility.isProSkin ? new Color(0.55f, 0.75f, 1f) : new Color(0.1f, 0.3f, 0.75f);
+                crumbStyle.hover.textColor = EditorGUIUtility.isProSkin ? new Color(0.75f, 0.88f, 1f) : new Color(0.05f, 0.2f, 0.55f);
+                crumbCurrentStyle = new GUIStyle(EditorStyles.boldLabel) { padding = new RectOffset(1, 1, 2, 2) };
+                crumbWrapStyle = new GUIStyle(crumbStyle) { wordWrap = true };
+                crumbCurrentWrapStyle = new GUIStyle(crumbCurrentStyle) { wordWrap = true };
+            }
+            crumbList = Breadcrumbs(root, current);
+            crumbSeparatorWidth = EditorStyles.label.CalcSize(new GUIContent(BreadcrumbSeparator)).x;
+            var widths = new float[crumbList.Count];
+            for (int i = 0; i < crumbList.Count; i++)
+                widths[i] = (i == crumbList.Count - 1 ? crumbCurrentStyle : crumbStyle).CalcSize(new GUIContent(crumbList[i].Key)).x;
+            int[] rows = CrumbRows(widths, crumbSeparatorWidth, width);
+            crumbCells.Clear();
+            float x = 0, y = 0, rowHeight = CrumbLineHeight;
+            for (int i = 0; i < crumbList.Count; i++)
+            {
+                if (i > 0 && rows[i] != rows[i - 1]) { y += rowHeight; x = 0; rowHeight = CrumbLineHeight; }
+                bool last = i == crumbList.Count - 1;
+                if (widths[i] > width)
+                {
+                    // Too wide for a line: its own lines, wrapped.
+                    GUIStyle wrap = last ? crumbCurrentWrapStyle : crumbWrapStyle;
+                    float height = Mathf.Max(CrumbLineHeight, wrap.CalcHeight(new GUIContent(crumbList[i].Key), width));
+                    crumbCells.Add(new Rect(0, y, width, height));
+                    rowHeight = height;
+                    x = width;
+                }
+                else
+                {
+                    crumbCells.Add(new Rect(x, y, widths[i], CrumbLineHeight));
+                    x += widths[i] + crumbSeparatorWidth;
+                }
+            }
+            return y + rowHeight;
+        }
+
+        // The list keeps at least this much (four rows) whatever the path; the header gets at most what is left
+        // above it, and never more than 45% of the popup.
+        private const float MinListHeight = RowHeight * 4;
+        internal static float MaxHeaderHeight(float popupHeight)
+        {
+            return Mathf.Max(HeaderHeight, Mathf.Min(popupHeight * 0.45f, popupHeight - FooterHeight - 1 - MinListHeight));
+        }
+
+        private Vector2 crumbScroll;
+        private bool revealPathEnd = true;
+
+        // Lays out the names for a popup of width x height and returns the header height. scroll: the names are taller
+        // than MaxHeaderHeight allows and scroll inside the header (laid out narrower, for the scroll bar); namesWidth
+        // and namesHeight are then the scrolled content's size.
+        internal float LayoutHeader(float width, float height, out float namesWidth, out float namesHeight, out bool scroll)
+        {
+            float maximum = MaxHeaderHeight(height);
+            namesWidth = width - Margin * 2 - 54;
+            namesHeight = LayoutBreadcrumbs(namesWidth);
+            scroll = Margin * 2 + namesHeight > maximum;
+            if (!scroll) return Mathf.Max(HeaderHeight, Margin * 2 + namesHeight);
+            namesWidth -= VerticalScrollbarWidth(); // so the names never need a horizontal scroll bar
+            namesHeight = LayoutBreadcrumbs(namesWidth);
+            return maximum;
+        }
+
+        // What a vertical scroll bar takes from a scroll view's width in the current GUI skin (15 px in Unity 6's
+        // editor skins), its margins included. Outside OnGUI (tests) the editor's built-in skin is used.
+        internal static float VerticalScrollbarWidth()
+        {
+            GUIStyle bar = Event.current != null ? GUI.skin.verticalScrollbar : EditorGUIUtility.GetBuiltinSkin(EditorSkin.Inspector).verticalScrollbar;
+            return Mathf.Max(1, bar.fixedWidth) + bar.margin.left + bar.margin.right;
+        }
+
+        // Draws the names placed by LayoutBreadcrumbs at area's corner. Returns the folder clicked, or null.
+        private string DrawBreadcrumbs(Rect area)
+        {
+            string jump = null;
+            for (int i = 0; i < crumbList.Count && i < crumbCells.Count; i++)
+            {
+                bool last = i == crumbList.Count - 1;
+                Rect cell = crumbCells[i];
+                cell.x += area.x; cell.y += area.y;
+                bool wrapped = cell.height > CrumbLineHeight;
+                if (last)
+                {
+                    GUI.Label(cell, new GUIContent(crumbList[i].Key, current), wrapped ? crumbCurrentWrapStyle : crumbCurrentStyle);
+                    continue;
+                }
+                EditorGUIUtility.AddCursorRect(cell, MouseCursor.Link);
+                if (GUI.Button(cell, new GUIContent(crumbList[i].Key, crumbList[i].Value), wrapped ? crumbWrapStyle : crumbStyle)) jump = crumbList[i].Value;
+                // The separator follows the name on its line (at a line end it is simply left out).
+                bool nextOnSameLine = i + 1 < crumbCells.Count && Mathf.Approximately(crumbCells[i + 1].y, crumbCells[i].y) && !wrapped;
+                if (nextOnSameLine)
+                    GUI.Label(new Rect(cell.xMax, cell.y, crumbSeparatorWidth, CrumbLineHeight), BreadcrumbSeparator, EditorStyles.label);
+            }
+            return jump;
+        }
+
+        // (name, folder) from the project folder down to folder, which must be the root or under it.
+        internal static List<KeyValuePair<string, string>> Breadcrumbs(string root, string folder)
+        {
+            var crumbs = new List<KeyValuePair<string, string>>();
+            string name = Path.GetFileName(root);
+            crumbs.Add(new KeyValuePair<string, string>(string.IsNullOrEmpty(name) ? root : name, root));
+            if (folder.Length <= root.Length) return crumbs;
+            string path = root;
+            foreach (string part in folder.Substring(root.Length).Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                path = Path.Combine(path, part);
+                crumbs.Add(new KeyValuePair<string, string>(part, path));
+            }
+            return crumbs;
+        }
+
+        // The line of each name when names (widths, a separator after each but the last) fill lines of width: a name
+        // that does not fit after others starts the next line; a name wider than a line has its lines to itself.
+        internal static int[] CrumbRows(float[] widths, float separator, float width)
+        {
+            var rows = new int[widths.Length];
+            int row = 0; float x = 0;
+            for (int i = 0; i < widths.Length; i++)
+            {
+                if (x > 0 && x + widths[i] > width) { row++; x = 0; }
+                rows[i] = row;
+                if (widths[i] > width) { row++; x = 0; continue; }
+                x += widths[i] + separator;
+            }
+            return rows;
         }
 
         // Cuts the start of text (with a leading "...") until it fits width.
