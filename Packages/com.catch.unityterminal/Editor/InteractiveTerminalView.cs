@@ -14,6 +14,8 @@ namespace UnityTerminal
         private GUIStyle compositionStyle;
         private Event inputEvent;
         private string committedText;
+        // committedText came from the IME finishing a composition (TerminalComposition.FromIme).
+        private bool committedByIme;
         private bool composing;
         private readonly TerminalComposition composition = new TerminalComposition();
         private float cellWidth = 8, cellHeight = 16;
@@ -44,14 +46,6 @@ namespace UnityTerminal
 
         // Called when the window loses focus: a forwarded mouse gesture cannot finish there either.
         public void ResetComposition() { composition.Reset(); EndForwardedGesture(true); }
-
-        // Sends the syllable still being composed when focus leaves the terminal (switching tabs or windows), which Unity
-        // would otherwise drop with the composition. Called before ResetComposition.
-        public void CommitPendingComposition()
-        {
-            string pending = composition.TakePending();
-            if (pending.Length > 0) SendText(pending);
-        }
 
         [Serializable] internal sealed class ViewState
         {
@@ -232,6 +226,7 @@ namespace UnityTerminal
             }
             finally { GUI.skin.settings.cursorColor = caretColor; }
             composing = composition.ConsumesNavigation(inputEvent ?? Event.current);
+            committedByIme = composition.FromIme;
             if (Event.current.type != EventType.Layout) KeepKeyboardFocus(windowFocused);
             if (GUI.GetNameOfFocusedControl() == "InteractiveTerminal")
             {
@@ -605,8 +600,11 @@ namespace UnityTerminal
             }
             // IME commits can arrive independently of a navigation KeyDown. Never forward
             // composition editing keys (including the Enter that accepts a syllable).
-            if (!string.IsNullOrEmpty(committedText) &&
-                (inputEvent == null || (!inputEvent.control && !inputEvent.alt && !inputEvent.command)))
+            // Text from a shortcut (Ctrl, Alt, Cmd) is not the user's typing, except the IME's commit of the syllable being
+            // composed when Alt is pressed: the Korean IME finishes it then (Alt+Tab), and that text arrives with the Alt
+            // event. Ctrl and Cmd stay excluded (a paste must not be sent twice).
+            if (!string.IsNullOrEmpty(committedText) && (inputEvent == null ||
+                (!inputEvent.control && !inputEvent.command && (!inputEvent.alt || committedByIme))))
             {
                 SendText(committedText);
                 if (e.type != EventType.Layout && e.type != EventType.Repaint) e.Use();

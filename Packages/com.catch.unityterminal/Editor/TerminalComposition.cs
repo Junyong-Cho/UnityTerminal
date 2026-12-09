@@ -15,22 +15,25 @@ namespace UnityTerminal
         private bool activeBeforeControl;
         private bool commitPending;
         private bool lastCompositionHangul;
-        // The text being composed at the last sample, while the field had focus: what to commit if focus leaves
-        // mid-composition (TakePending). Unity cancels a composition when its field loses focus, so the last syllable
-        // typed before switching tabs or windows would otherwise be lost.
-        private string pendingText = "";
 
-        public void BeginEvent() { activeBeforeControl = Sample(); }
+        // Whether text the field received in this event came from the IME: a composition was under way when the event
+        // began, or had just ended (its result is still arriving). Such text is the syllable being finished, also when
+        // the event that finishes it carries a modifier: the Korean IME commits it when Alt is pressed (Alt+Tab).
+        public bool FromIme { get; private set; }
 
-        public void Reset() { previouslyActive = activeBeforeControl = commitPending = lastCompositionHangul = false; pendingText = ""; }
+        public void BeginEvent()
+        {
+            bool wasActive = previouslyActive;
+            activeBeforeControl = Sample();
+            FromIme = wasActive || activeBeforeControl || commitPending;
+        }
 
-        // The composition left unfinished when focus left (empty if none), cleared so it is taken once.
-        public string TakePending() { string text = pendingText; pendingText = ""; return text; }
+        public void Reset() { previouslyActive = activeBeforeControl = commitPending = lastCompositionHangul = false; FromIme = false; }
 
         public string Describe()
         {
             return "composition active=" + previouslyActive + " beforeControl=" + activeBeforeControl +
-                " commitPending=" + commitPending + " lastHangul=" + lastCompositionHangul;
+                " commitPending=" + commitPending + " lastHangul=" + lastCompositionHangul + " fromIme=" + FromIme;
         }
 
         public bool ConsumesNavigation(Event e)
@@ -42,6 +45,7 @@ namespace UnityTerminal
                 e.keyCode == KeyCode.Delete || e.keyCode == KeyCode.LeftArrow || e.keyCode == KeyCode.RightArrow ||
                 e.keyCode == KeyCode.UpArrow || e.keyCode == KeyCode.DownArrow ||
                 e.keyCode == KeyCode.Home || e.keyCode == KeyCode.End;
+            if (active || commitPending) FromIme = true;
             bool acceptingKey = commitPending && navigation;
             // Hangul: no key accepts the syllable, the IME just delivers the next key. The composition also
             // ends without any commit when Backspace removes its last jamo, and the next Backspace must then
@@ -57,8 +61,6 @@ namespace UnityTerminal
         {
             string text = Input.compositionString;
             bool active = text.Length > 0;
-            // Empty when the composition ended while focused (committed, or erased with Backspace): nothing pending.
-            pendingText = text;
             if (previouslyActive && !active) commitPending = true;
             if (active)
             {
