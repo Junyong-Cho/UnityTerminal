@@ -18,7 +18,7 @@ namespace UnityTerminal
 
         // Whether text the field received in this event came from the IME: a composition was under way when the event
         // began, or had just ended (its result is still arriving). Such text is the syllable being finished, also when
-        // the event that finishes it carries a modifier: the Korean IME commits it when Alt is pressed (Alt+Tab).
+        // the event that finishes it carries a modifier: the Korean IME commits it when Alt (Alt+Tab) or the Windows key is pressed.
         public bool FromIme { get; private set; }
 
         public void BeginEvent()

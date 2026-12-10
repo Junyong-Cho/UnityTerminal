@@ -601,10 +601,10 @@ namespace UnityTerminal
             // IME commits can arrive independently of a navigation KeyDown. Never forward
             // composition editing keys (including the Enter that accepts a syllable).
             // Text from a shortcut (Ctrl, Alt, Cmd) is not the user's typing, except the IME's commit of the syllable being
-            // composed when Alt is pressed: the Korean IME finishes it then (Alt+Tab), and that text arrives with the Alt
-            // event. Ctrl and Cmd stay excluded (a paste must not be sent twice).
+            // composed when Alt or the Windows key (Unity's Cmd) is pressed: the Korean IME finishes it then (Alt+Tab, Win),
+            // and that text arrives with the modifier's event. Ctrl stays excluded: a Ctrl+V paste goes through Paste below.
             if (!string.IsNullOrEmpty(committedText) && (inputEvent == null ||
-                (!inputEvent.control && !inputEvent.command && (!inputEvent.alt || committedByIme))))
+                (!inputEvent.control && (!(inputEvent.alt || inputEvent.command) || committedByIme))))
             {
                 SendText(committedText);
                 if (e.type != EventType.Layout && e.type != EventType.Repaint) e.Use();
